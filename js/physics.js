@@ -50,11 +50,20 @@ class PhysicsEngine {
         // Gravity factor alpha: multiplies the gravity acceleration, so a value
         // above 1 makes the response stronger (faster response), not sluggish.
         this.inertiaFactor = options.inertia ?? 1.5;
+        // Viscosity relaxation rate (sim s^-1): each non-bursting parcel is
+        // pulled towards the mean velocity of its neighbours within
+        // viscosityRadius, so the flow organises into coherent streams instead
+        // of dispersing like a gas. Zero disables it.
+        this.viscosity = options.viscosity ?? 0;
+        // Neighbourhood radius (u) for the viscosity relaxation.
+        this.viscosityRadius = options.viscosityRadius ?? 0.4;
         this.timeScale = 1;
         this.particleCount = options.particleCount ?? 1500;
         // Total water volume is held constant when the parcel count changes.
         this.waterPerParticle = options.waterPerParticle ?? (0.02 * (1500 / this.particleCount));
-        this.transportCapacity = 6;
+        // Sediment capacity per unit volume and unit speed above 0.1 m/sim s:
+        // the higher it is, the more sediment a parcel can carry.
+        this.transportCapacity = options.transportCapacity ?? 6;
         this.erosionBorderWidth = 2;
         this.particleRadius = 0.105;
         this.maxSpeed = 3;
@@ -147,6 +156,7 @@ class PhysicsEngine {
             if (subDt > 0) this.collideParticles(subDt);
             this.simulationTime += subDt;
             for (const particle of this.particles) this.updateParticle(particle, subDt);
+            if (subDt > 0) this.relaxViscosity(subDt);
             if (subDt > 0) this.relaxSand(subDt);
         }
         for (const particle of this.particles) {
@@ -286,6 +296,71 @@ class PhysicsEngine {
             const key = `${bx},${bz}`;
             if (!bins.has(key)) bins.set(key, []);
             bins.get(key).push(i);
+        }
+    }
+
+    /**
+     * Relax the velocity of each non-bursting parcel towards the mean velocity
+     * of its neighbours within viscosityRadius (SPH-like viscosity). The
+     * relaxation is deterministic (no randoms), convex, so speeds stay bounded
+     * by the neighbours' speeds, and is skipped when viscosity is zero.
+     *
+     * Args:
+     *   dt: Substep length (sim s).
+     */
+    relaxViscosity(dt) {
+        if (this.viscosity <= 0 || dt <= 0) return;
+        const radius = this.viscosityRadius;
+        const particles = this.particles;
+        const bins = new Map();
+        for (let i = 0; i < particles.length; i++) {
+            const particle = particles[i];
+            if (particle.burstProgress !== undefined) continue;
+            const bx = Math.floor(particle.x / radius);
+            const bz = Math.floor(particle.z / radius);
+            const key = `${bx},${bz}`;
+            if (!bins.has(key)) bins.set(key, []);
+            bins.get(key).push(i);
+        }
+        const relaxation = 1 - Math.exp(-this.viscosity * dt);
+        const newVx = new Float64Array(particles.length);
+        const newVz = new Float64Array(particles.length);
+        const radiusSquared = radius * radius;
+        for (let i = 0; i < particles.length; i++) {
+            const particle = particles[i];
+            if (particle.burstProgress !== undefined) continue;
+            const bx = Math.floor(particle.x / radius);
+            const bz = Math.floor(particle.z / radius);
+            let sumVx = 0;
+            let sumVz = 0;
+            let count = 0;
+            for (let x = bx - 1; x <= bx + 1; x++) {
+                for (let z = bz - 1; z <= bz + 1; z++) {
+                    const neighbours = bins.get(`${x},${z}`);
+                    if (!neighbours) continue;
+                    for (const j of neighbours) {
+                        const other = particles[j];
+                        const dx = particle.x - other.x;
+                        const dz = particle.z - other.z;
+                        if (dx * dx + dz * dz > radiusSquared) continue;
+                        sumVx += other.vx;
+                        sumVz += other.vz;
+                        count++;
+                    }
+                }
+            }
+            if (count === 0) {
+                newVx[i] = particle.vx;
+                newVz[i] = particle.vz;
+                continue;
+            }
+            newVx[i] = particle.vx + (sumVx / count - particle.vx) * relaxation;
+            newVz[i] = particle.vz + (sumVz / count - particle.vz) * relaxation;
+        }
+        for (let i = 0; i < particles.length; i++) {
+            if (particles[i].burstProgress !== undefined) continue;
+            particles[i].vx = newVx[i];
+            particles[i].vz = newVz[i];
         }
     }
 
