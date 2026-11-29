@@ -13,6 +13,9 @@
  *                 after gravity and damping, `v += sigma * sqrt(dt) * N(0, 1)`;
  *   - `inertia` : factor alpha multiplying the gravity acceleration (alpha = 1
  *                 is the base dynamics);
+ *   - `viscosity`: relaxation rate (sim s^-1) of each parcel towards the mean
+ *                 velocity of its neighbours within `viscosityRadius` (u),
+ *                 pulling the flow into coherent streams; zero disables it;
  *   - `evaporation`: toggles the bursting mechanism (a parcel that bursts is
  *                 reinjected at the disk edge with its sediment load kept).
  *
@@ -24,6 +27,8 @@
  *
  * Usage:
  *   node tools/scan-flow.mjs scan    [--particles N] [--duration S] [--workers K]
+ *                                    [--frictions F1,F2] [--noises N1,N2] [--inertias I1,I2]
+ *                                    [--viscosities V1,V2] [--viscosity-radius U]
  *                                    [--results FILE] [--verify-results FILE]
  *   node tools/scan-flow.mjs verify  [--top K] [--particles N] [--duration S] [--workers K]
  *                                    [--results FILE] [--verify-results FILE]
@@ -148,10 +153,12 @@ function bedSedimentVolume(grid) {
 /** Run one configuration and return its metrics. */
 function runConfig(config) {
     const { friction = 1.1, noise = 1.4, inertia = 1.5, evaporation = true,
-        stuckThreshold = 0.15, particles = DEFAULT_PARTICLES, duration = 200, seed = 2026 } = config;
+        stuckThreshold = 0.15, particles = DEFAULT_PARTICLES, duration = 200, seed = 2026,
+        viscosity = 0, viscosityRadius = 0.4 } = config;
     const grid = new TerrainGrid();
     const engine = new ScanEngine(grid, {
-        seed, friction, noise, inertia, evaporation, stuckThreshold, particleCount: particles
+        seed, friction, noise, inertia, evaporation, stuckThreshold, particleCount: particles,
+        viscosity, viscosityRadius
     });
     const steps = Math.max(1, Math.ceil(duration / NOMINAL_DT));
     for (let i = 0; i < steps; i++) engine.step();
@@ -180,6 +187,7 @@ function runConfig(config) {
     const totalSinkExits = engine._totalSinkExits ?? 0;
     return {
         friction, noise, inertia, evaporation, stuckThreshold,
+        viscosity, viscosityRadius,
         particles, duration, seed,
         meanSpeed: engine.meanSpeed(),
         transitMean: transit.mean,
@@ -203,12 +211,15 @@ function runConfig(config) {
  *  1.4, inertia 1.5); the grid can be overridden from the CLI
  *  (--frictions/--noises/--inertias, comma-separated) for a re-centred
  *  exploration around a new best. */
-function buildGrid(frictions = [1.0, 1.1, 1.2], noises = [1.3, 1.4, 1.5], inertias = [1.4, 1.5, 1.6]) {
+function buildGrid(frictions = [1.0, 1.1, 1.2], noises = [1.3, 1.4, 1.5], inertias = [1.4, 1.5, 1.6],
+        viscosities = [0], viscosityRadius = 0.4) {
     const grid = [];
     for (const friction of frictions) {
         for (const noise of noises) {
             for (const inertia of inertias) {
-                grid.push({ friction, noise, inertia });
+                for (const viscosity of viscosities) {
+                    grid.push({ friction, noise, inertia, viscosity, viscosityRadius });
+                }
             }
         }
     }
@@ -252,7 +263,7 @@ function parseArgs(argv) {
 function runSingle(config, log = true) {
     const metrics = runConfig(config);
     metrics.score = scoreOf(metrics);
-    if (log) console.log(`  friction=${config.friction} noise=${config.noise} inertia=${config.inertia} -> ` +
+    if (log) console.log(`  friction=${config.friction} noise=${config.noise} inertia=${config.inertia} viscosity=${config.viscosity ?? 0} -> ` +
         `speed=${metrics.meanSpeed.toFixed(3)} transit=${metrics.transitMean?.toFixed(1) ?? 'n/a'} ` +
         `channel=${(metrics.channelisation * 100).toFixed(1)}% score=${metrics.score.toFixed(3)}`);
     return metrics;
@@ -284,7 +295,7 @@ async function runParallel(configs, options) {
             results[index] = metrics;
             completed++;
             console.log(`[${completed}/${configs.length}] friction=${config.friction} noise=${config.noise} ` +
-                `inertia=${config.inertia} -> speed=${metrics.meanSpeed.toFixed(3)} ` +
+                `inertia=${config.inertia} viscosity=${config.viscosity ?? 0} -> speed=${metrics.meanSpeed.toFixed(3)} ` +
                 `transit=${metrics.transitMean?.toFixed(1) ?? 'n/a'} ` +
                 `channel=${(metrics.channelisation * 100).toFixed(1)}% score=${metrics.score.toFixed(3)}`);
         }
@@ -316,7 +327,9 @@ function report(resultsFile, verifyFile = path.join(here, 'flow-verify-results.j
         `${results[0].particles} parcels, ${results[0].duration} sim s, nominal step 0.04 sim s.`);
     lines.push('');
     lines.push('The levers: `friction` (linear damping rate k, sim s^-1), `noise` (Langevin velocity ' +
-        'perturbation, m per sim s^1/2) and `inertia` (gravity acceleration factor). ' +
+        'perturbation, m per sim s^1/2), `inertia` (gravity acceleration factor) and `viscosity` ' +
+        '(relaxation rate of each parcel towards the mean velocity of its neighbours within ' +
+        '`viscosityRadius`, sim s^-1). ' +
         '`evaporation` toggles the bursting mechanism (a parcel that bursts is reinjected at the ' +
         'disk edge with its sediment load kept). ' +
         '`score` = max(0, 0.4 * (1 - |meanSpeed - 1.2| / 1.2) + 0.3 * min(1, channelisation / 0.30) ' +
@@ -327,10 +340,10 @@ function report(resultsFile, verifyFile = path.join(here, 'flow-verify-results.j
     if (critical.length === 0) {
         lines.push('_None. The regimes are either too slow or not channelising enough._');
     } else {
-        lines.push('| friction | noise | inertia | speed | transit (sim s) | channel | slow | mostly stuck | exits/s | score |');
-        lines.push('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
+        lines.push('| friction | noise | inertia | viscosity | speed | transit (sim s) | channel | slow | mostly stuck | exits/s | score |');
+        lines.push('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
         for (const m of critical.sort((a, b) => b.score - a.score)) {
-            lines.push(`| ${m.friction} | ${m.noise} | ${m.inertia} | ${m.meanSpeed.toFixed(2)} | ` +
+            lines.push(`| ${m.friction} | ${m.noise} | ${m.inertia} | ${m.viscosity ?? 0} | ${m.meanSpeed.toFixed(2)} | ` +
                 `${m.transitMean?.toFixed(1) ?? 'n/a'} ± ${m.transitStd?.toFixed(1) ?? 'n/a'} | ` +
                 `${(m.channelisation * 100).toFixed(1)}% | ${((m.stagnationShare ?? 0) * 100).toFixed(1)}% | ` +
                 `${((m.mostlyStuckFraction ?? 0) * 100).toFixed(1)}% | ` +
@@ -343,10 +356,10 @@ function report(resultsFile, verifyFile = path.join(here, 'flow-verify-results.j
     if (noStuck.length === 0) {
         lines.push('_None. Every configuration leaves at least 5% of parcels stuck._');
     } else {
-        lines.push('| friction | noise | inertia | speed | transit (sim s) | channel | slow | mostly stuck | exits/s | score |');
-        lines.push('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
+        lines.push('| friction | noise | inertia | viscosity | speed | transit (sim s) | channel | slow | mostly stuck | exits/s | score |');
+        lines.push('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
         for (const m of noStuck) {
-            lines.push(`| ${m.friction} | ${m.noise} | ${m.inertia} | ${m.meanSpeed.toFixed(2)} | ` +
+            lines.push(`| ${m.friction} | ${m.noise} | ${m.inertia} | ${m.viscosity ?? 0} | ${m.meanSpeed.toFixed(2)} | ` +
                 `${m.transitMean?.toFixed(1) ?? 'n/a'} ± ${m.transitStd?.toFixed(1) ?? 'n/a'} | ` +
                 `${(m.channelisation * 100).toFixed(1)}% | ${((m.stagnationShare ?? 0) * 100).toFixed(1)}% | ` +
                 `${((m.mostlyStuckFraction ?? 0) * 100).toFixed(1)}% | ` +
@@ -356,10 +369,10 @@ function report(resultsFile, verifyFile = path.join(here, 'flow-verify-results.j
     lines.push('');
     lines.push('## Top 10 by score');
     lines.push('');
-    lines.push('| rank | friction | noise | inertia | speed | transit (sim s) | channel | slow | mostly stuck | exits/s | score |');
-    lines.push('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
+    lines.push('| rank | friction | noise | inertia | viscosity | speed | transit (sim s) | channel | slow | mostly stuck | exits/s | score |');
+    lines.push('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
     for (const [i, m] of best.entries()) {
-        lines.push(`| ${i + 1} | ${m.friction} | ${m.noise} | ${m.inertia} | ${m.meanSpeed.toFixed(2)} | ` +
+        lines.push(`| ${i + 1} | ${m.friction} | ${m.noise} | ${m.inertia} | ${m.viscosity ?? 0} | ${m.meanSpeed.toFixed(2)} | ` +
             `${m.transitMean?.toFixed(1) ?? 'n/a'} ± ${m.transitStd?.toFixed(1) ?? 'n/a'} | ` +
             `${(m.channelisation * 100).toFixed(1)}% | ${((m.stagnationShare ?? 0) * 100).toFixed(1)}% | ` +
             `${((m.mostlyStuckFraction ?? 0) * 100).toFixed(1)}% | ` +
@@ -368,10 +381,10 @@ function report(resultsFile, verifyFile = path.join(here, 'flow-verify-results.j
     lines.push('');
     lines.push('## All configurations');
     lines.push('');
-    lines.push('| friction | noise | inertia | speed | transit (sim s) | channel | slow | mostly stuck | exits/s | score |');
-    lines.push('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
+    lines.push('| friction | noise | inertia | viscosity | speed | transit (sim s) | channel | slow | mostly stuck | exits/s | score |');
+    lines.push('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
     for (const m of [...results].sort((a, b) => b.score - a.score)) {
-        lines.push(`| ${m.friction} | ${m.noise} | ${m.inertia} | ${m.meanSpeed.toFixed(2)} | ` +
+        lines.push(`| ${m.friction} | ${m.noise} | ${m.inertia} | ${m.viscosity ?? 0} | ${m.meanSpeed.toFixed(2)} | ` +
             `${m.transitMean?.toFixed(1) ?? 'n/a'} | ${(m.channelisation * 100).toFixed(1)}% | ` +
             `${((m.stagnationShare ?? 0) * 100).toFixed(1)}% | ${((m.mostlyStuckFraction ?? 0) * 100).toFixed(1)}% | ` +
             `${(m.throughput ?? 0).toFixed(1)} | ${m.score.toFixed(3)} |`);
@@ -382,10 +395,10 @@ function report(resultsFile, verifyFile = path.join(here, 'flow-verify-results.j
         const verified = JSON.parse(fs.readFileSync(verifyFile, 'utf8'));
         lines.push('## Verification at full scale (1500 parcels, 400 sim s)');
         lines.push('');
-        lines.push('| friction | noise | inertia | speed | transit (sim s) | channel | slow | mostly stuck | unique exits (frac) | total exits | exits/s | score |');
-        lines.push('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
+        lines.push('| friction | noise | inertia | viscosity | speed | transit (sim s) | channel | slow | mostly stuck | unique exits (frac) | total exits | exits/s | score |');
+        lines.push('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
         for (const m of verified) {
-            lines.push(`| ${m.friction} | ${m.noise} | ${m.inertia} | ${m.meanSpeed.toFixed(2)} | ` +
+            lines.push(`| ${m.friction} | ${m.noise} | ${m.inertia} | ${m.viscosity ?? 0} | ${m.meanSpeed.toFixed(2)} | ` +
                 `${m.transitMean?.toFixed(1) ?? 'n/a'} ± ${m.transitStd?.toFixed(1) ?? 'n/a'} | ` +
                 `${(m.channelisation * 100).toFixed(1)}% | ${((m.stagnationShare ?? 0) * 100).toFixed(1)}% | ` +
                 `${((m.mostlyStuckFraction ?? 0) * 100).toFixed(1)}% | ` +
@@ -444,7 +457,9 @@ if (command === 'one') {
     const frictions = args.frictions ? parseList(args.frictions) : [1.0, 1.1, 1.2];
     const noises = args.noises ? parseList(args.noises) : [1.3, 1.4, 1.5];
     const inertias = args.inertias ? parseList(args.inertias) : [1.4, 1.5, 1.6];
-    const configs = buildGrid(frictions, noises, inertias).map(config => ({ ...config, particles, duration, seed: 2026 }));
+    const viscosities = args.viscosities ? parseList(args.viscosities) : [0];
+    const viscosityRadius = args.viscosityRadius !== undefined ? Number(args.viscosityRadius) : 0.4;
+    const configs = buildGrid(frictions, noises, inertias, viscosities, viscosityRadius).map(config => ({ ...config, particles, duration, seed: 2026 }));
     const results = await runParallel(configs, { workers });
     atomicWriteJson(resultsFile, results);
     console.log(`\nResults written to ${resultsFile}`);
@@ -461,6 +476,7 @@ if (command === 'one') {
     const configs = best.map(m => ({
         friction: m.friction, noise: m.noise, inertia: m.inertia,
         evaporation: m.evaporation ?? true,
+        viscosity: m.viscosity ?? 0, viscosityRadius: m.viscosityRadius ?? 0.4,
         particles, duration, seed: 2026
     }));
     const verified = await runParallel(configs, { workers });

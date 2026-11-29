@@ -23,6 +23,8 @@ class TerrainRenderer {
         this.terrainMesh = null;
         this.biologyMesh = null;
         this.particleMesh = null;
+        this.trajectoryMesh = null;
+        this.trajectoryHistory = [];
         this.displayMode = TerrainRenderer.DEFAULT_DISPLAY_MODE;
         this.dummy = new THREE.Object3D();
         // Kept as a named handler so dispose() can remove it again.
@@ -54,6 +56,7 @@ class TerrainRenderer {
         this.scene.add(this.terrainMesh);
         this.updateTerrainColors(grid);
         this.createBiologyMesh(biology);
+        this.createTrajectoryMesh(biology);
     }
 
     createBiologyMesh(biology) {
@@ -91,14 +94,97 @@ class TerrainRenderer {
         this.updateBiologyMesh(biology);
     }
 
+    createTrajectoryMesh(biology) {
+        if (this.trajectoryMesh) {
+            this.scene.remove(this.trajectoryMesh);
+            this.trajectoryMesh.geometry.dispose();
+            this.trajectoryMesh.material.dispose();
+        }
+        const terrain = biology.terrain;
+        const count = biology.count;
+        const positions = new Float32Array(count * 3);
+        for (let i = 0; i < count; i++) {
+            positions[3 * i] = terrain.vertices[i].x;
+            positions[3 * i + 1] = terrain.elevation[i] + 0.02;
+            positions[3 * i + 2] = terrain.vertices[i].z;
+        }
+        // Built on the same triangles as the biology overlay: one vertex per
+        // erodible vertex, so the two stay in register as the bed erodes.
+        const indices = [];
+        for (const [a, b, c] of terrain.triangles) {
+            if (a < count && b < count && c < count) indices.push(a, b, c);
+        }
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+        geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(count * 4), 4));
+        geometry.setIndex(indices);
+        this.trajectoryMesh = new THREE.Mesh(geometry, new THREE.MeshPhongMaterial({
+            vertexColors: true, transparent: true, depthWrite: false,
+            side: THREE.DoubleSide, shininess: 25
+        }));
+        this.scene.add(this.trajectoryMesh);
+        this.trajectoryHistory = [];
+        this.trajectoryMesh.visible = false;
+    }
+
+    updateTrajectoryMesh(grid) {
+        if (!this.trajectoryMesh) return;
+        const geometry = this.trajectoryMesh.geometry;
+        const positions = geometry.attributes.position;
+        const count = positions.array.length / 3;
+        const now = typeof performance !== 'undefined' ? performance.now() / 1000 : 0;
+        // Record a slot every interval, keeping the last few seconds only; the
+        // slots are dropped once they fall out of the window, so no reset is needed.
+        const last = this.trajectoryHistory[this.trajectoryHistory.length - 1];
+        if (!last || now - last.time >= TerrainRenderer.TRAJECTORY_HISTORY_INTERVAL) {
+            const values = new Float32Array(count);
+            for (let i = 0; i < count; i++) {
+                values[i] = grid.waterDepth[i] > 0
+                    ? grid.waterDepth[i] * Math.hypot(grid.velocityX[i], grid.velocityY[i]) : 0;
+            }
+            this.trajectoryHistory.push({ time: now, values });
+            while (this.trajectoryHistory.length &&
+                now - this.trajectoryHistory[0].time > TerrainRenderer.TRAJECTORY_HISTORY_SECONDS) {
+                this.trajectoryHistory.shift();
+            }
+            while (this.trajectoryHistory.length > TerrainRenderer.TRAJECTORY_HISTORY_SLOTS) {
+                this.trajectoryHistory.shift();
+            }
+        }
+        // Composite the slots, weighting each by how fresh it is: the past is
+        // transparent and the present dominates, so the trail fades behind the flow.
+        const composite = new Float32Array(count);
+        for (const slot of this.trajectoryHistory) {
+            const fade = Math.max(0, 1 - (now - slot.time) / TerrainRenderer.TRAJECTORY_HISTORY_SECONDS);
+            if (fade <= 0) continue;
+            for (let i = 0; i < count; i++) composite[i] += slot.values[i] * fade;
+        }
+        let max = 0;
+        for (let i = 0; i < count; i++) max = Math.max(max, composite[i]);
+        const colors = geometry.attributes.color;
+        const color = new THREE.Color();
+        for (let i = 0; i < count; i++) {
+            positions.array[3 * i + 1] = grid.elevation[i] + 0.02;
+            const t = max > 0 ? composite[i] / max : 0;
+            // Luminous blue water: brightness and opacity grow with the composite flux.
+            color.setHSL(0.6, 0.75, 0.1 + 0.5 * t);
+            colors.setXYZW(i, color.r, color.g, color.b, Math.min(1, t * 1.5));
+        }
+        positions.needsUpdate = true;
+        colors.needsUpdate = true;
+        geometry.computeVertexNormals();
+    }
+
     updateTerrainMesh(grid, biology) {
         const positions = this.terrainMesh.geometry.attributes.position;
         for (let i = 0; i < grid.elevation.length; i++) positions.array[3 * i + 1] = grid.elevation[i];
         positions.needsUpdate = true;
         this.terrainMesh.geometry.computeVertexNormals();
         this.updateTerrainColors(grid);
-        this.biologyMesh.visible = this.displayMode === 'habitat' || this.displayMode === 'Tree of life' || this.displayMode === 'streams';
+        this.biologyMesh.visible = this.displayMode === 'habitat' || this.displayMode === 'Tree of life';
         if (this.biologyMesh.visible) this.updateBiologyMesh(biology);
+        this.trajectoryMesh.visible = this.displayMode === 'flux';
+        if (this.trajectoryMesh.visible) this.updateTrajectoryMesh(grid);
     }
 
     updateBiologyMesh(biology) {
@@ -116,8 +202,6 @@ class TerrainRenderer {
         for (let i = 0; i < biology.count; i++) {
             if (this.displayMode === 'Tree of life') {
                 this.treeOfLifeColor(biology, i, normals, color);
-            } else if (this.displayMode === 'streams') {
-                this.streamsColor(biology, i, color);
             } else {
                 this.volcanicColor(biology, i, normals, color);
             }
@@ -141,12 +225,9 @@ class TerrainRenderer {
         material.color.setRGB(brightness, brightness, brightness);
         material.specular.setRGB(specular, specular, specular);
         let max = 0;
-        if (this.displayMode === 'flux' || this.displayMode === 'sediment') {
+        if (this.displayMode === 'flux') {
             for (let i = 0; i < grid.elevation.length; i++) {
-                const value = this.displayMode === 'flux'
-                    ? grid.waterDepth[i] * Math.hypot(grid.velocityX[i], grid.velocityY[i])
-                    : grid.sediment[i] * grid.waterDepth[i] * Math.hypot(grid.velocityX[i], grid.velocityY[i]);
-                max = Math.max(max, value);
+                max = Math.max(max, grid.sediment[i]);
             }
         }
         const color = new THREE.Color();
@@ -155,18 +236,16 @@ class TerrainRenderer {
                 color.setRGB(0.55, 0.65, 0.7);
             } else if (i >= grid.erodibleCount) {
                 color.setRGB(0, 0, 0);
-            } else if (this.displayMode === 'habitat' || this.displayMode === 'streams') {
+            } else if (this.displayMode === 'habitat') {
                 color.setRGB(0.053, 0.053, 0.055);
             } else if (this.displayMode === 'sand depth' || this.displayMode === 'Tree of life') {
                 const depth = (grid.elevation[i] - grid.bedrock[i]) / grid.initialSandDepth;
                 this.deepColor(depth / TerrainRenderer.SAND_DEPTH_DISPLAY_MAX, color);
             } else {
-                const value = this.displayMode === 'flux'
-                    ? grid.waterDepth[i] * Math.hypot(grid.velocityX[i], grid.velocityY[i])
-                    : grid.sediment[i] * grid.waterDepth[i] * Math.hypot(grid.velocityX[i], grid.velocityY[i]);
-                const t = max > 0 ? Math.sqrt(value / max) : 0;
-                if (this.displayMode === 'flux') color.setRGB(0.12 + 0.2 * t, 0.17 + 0.65 * t, 0.2 + 0.8 * t);
-                else color.setRGB(0.18 + 0.77 * t, 0.05 + 0.2 * t, 0.28 + 0.55 * t);
+                // Flux mode: the bed shows the sediment concentration in a
+                // brown gradient, reading as the mud carried by the water.
+                const t = max > 0 ? Math.sqrt(grid.sediment[i] / max) : 0;
+                color.setRGB(0.13 + 0.55 * t, 0.08 + 0.38 * t, 0.05 + 0.22 * t);
             }
             colors.setXYZ(i, color.r, color.g, color.b);
         }
@@ -195,56 +274,6 @@ class TerrainRenderer {
         color.r += ((0.55 - 0.18 * purple) - color.r) * amount;
         color.g += ((0.30 - 0.18 * purple) - color.g) * amount;
         color.b += ((0.07 + 0.28 * purple) - color.b) * amount;
-    }
-
-    streamsColor(biology, i, color) {
-        // Luminous blue water: depth sets lightness, speed sets saturation, so
-        // the overlay reads as a luminous sheet of moving water.
-        const terrain = biology.terrain;
-        const depth = terrain.waterDepth[i];
-        const velocity = Math.hypot(terrain.velocityX[i], terrain.velocityY[i]);
-        const flow = biology.flow[i];
-        color.setRGB(0.01, 0.01, 0.015);
-        if (depth > 0.0005 || flow > 0.0005) {
-            const depthStrength = Math.min(1, depth / 0.12);
-            const velocityStrength = Math.min(1, velocity / 0.6);
-            const hue = 0.6;
-            const saturation = 0.55 + 0.45 * velocityStrength;
-            const lightness = 0.18 + 0.55 * depthStrength;
-            color.setHSL(hue, saturation, lightness);
-        }
-
-        // Plants: green along streams
-        if (biology.sand[i] && biology.plants[i] > 0.03) {
-            const plantBase = biology.plants[i];
-            const flowPresence = Math.min(1, flow / 0.01);
-            const plantIntensity = plantBase * (0.3 + 0.7 * flowPresence);
-            const hue = 0.28;
-            color.setHSL(hue, 0.95, Math.max(color.b, 0.25 + 0.4 * plantIntensity));
-        }
-
-        // Microbes: distinct colonies in red-magenta, edge-detected over the
-        // mesh neighbours rather than a regular grid.
-        if (biology.microbeV[i] > 0.03) {
-            const v = biology.microbeV[i];
-            let edgeStrength = 0;
-            for (const j of biology.neighbours[i]) {
-                const d = Math.abs(biology.microbeV[j] - v);
-                if (d > edgeStrength) edgeStrength = d;
-            }
-            const density = Math.min(1, biology.microbeV[i] / 0.2);
-            const edgeDetected = Math.min(1, edgeStrength / 0.05);
-            const colonyStrength = density * (0.25 + 0.75 * edgeDetected);
-
-            const purple = Math.min(1, biology.microbeV[i] / 0.25);
-            const targetR = Math.max(color.r, 0.8 - 0.15 * purple);
-            const targetG = 0.02;
-            const targetB = Math.max(color.b, 0.15 + 0.6 * purple);
-
-            color.r = color.r + (targetR - color.r) * colonyStrength;
-            color.g = color.g + (targetG - color.g) * colonyStrength;
-            color.b = color.b + (targetB - color.b) * colonyStrength;
-        }
     }
 
     volcanicColor(biology, i, normals, color) {
@@ -329,7 +358,7 @@ class TerrainRenderer {
     }
 
     cycleDisplayMode() {
-        const modes = ['habitat', 'Tree of life', 'streams', 'mesh', 'sand depth', 'flux', 'sediment'];
+        const modes = ['Tree of life', 'mesh', 'flux', 'sand depth', 'habitat'];
         this.displayMode = modes[(modes.indexOf(this.displayMode) + 1) % modes.length];
     }
 
@@ -338,7 +367,7 @@ class TerrainRenderer {
     }
 
     /**
-     * Render the default view (zenith camera, `habitat` mode) off screen, whatever
+     * Render the default view (zenith camera, `Tree of life` mode) off screen, whatever
      * the visitor's camera and display mode, and return its pixels.
      *
      * The image size is fixed rather than the window's, so that timelapse frames
@@ -408,7 +437,7 @@ class TerrainRenderer {
     }
 }
 
-TerrainRenderer.DEFAULT_DISPLAY_MODE = 'habitat';
+TerrainRenderer.DEFAULT_DISPLAY_MODE = 'Tree of life';
 
 // Camera of the page at start-up and of timelapse frames: straight down at the disk.
 TerrainRenderer.placeDefaultCamera = camera => {
@@ -441,3 +470,8 @@ TerrainRenderer.DEEP = [[0.993, 0.994, 0.8], [0.866, 0.947, 0.73], [0.734, 0.902
 // Sand depth (in multiples of the initial thickness) shown with the lightest colour;
 // the initial layer then sits mid-palette and accumulations remain distinguishable.
 TerrainRenderer.SAND_DEPTH_DISPLAY_MAX = 2;
+// Trajectory memory for the flux view: the water flux is recorded once every
+// interval and kept for a few seconds, so the trail behind the flow stays visible.
+TerrainRenderer.TRAJECTORY_HISTORY_SECONDS = 3;
+TerrainRenderer.TRAJECTORY_HISTORY_SLOTS = 30;
+TerrainRenderer.TRAJECTORY_HISTORY_INTERVAL = 0.1;

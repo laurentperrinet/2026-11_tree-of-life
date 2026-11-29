@@ -73,15 +73,17 @@ test('default camera centers the disk at the zenith and controls preserve its ta
     assert.equal(documentListeners.get('keydown')?.length ?? 0, 0);
 });
 
-test('mesh view shows the wireframe and particles without biology', () => {
+test('display modes: cycle order, visibility and bed colours', () => {
     class Color {
         setRGB(r, g, b) { Object.assign(this, { r, g, b }); }
+        setHSL(h, s, l) { Object.assign(this, { r: l, g: l, b: l }); }
     }
     const context = vm.createContext({ THREE: { Color } });
     vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'js/renderer.js'), 'utf8'), context);
     const TerrainRenderer = vm.runInContext('TerrainRenderer', context);
     const renderer = Object.create(TerrainRenderer.prototype);
     const recorded = [];
+    const trajectoryColors = [];
     const colors = { setXYZ(i, r, g, b) { recorded.push([i, r, g, b]); } };
     const material = { color: new Color(), specular: new Color(), wireframe: false };
     renderer.terrainMesh = {
@@ -90,20 +92,69 @@ test('mesh view shows the wireframe and particles without biology', () => {
     };
     renderer.biologyMesh = { visible: true };
     renderer.particleMesh = { visible: true };
+    renderer.trajectoryHistory = [];
+    renderer.trajectoryMesh = {
+        visible: false,
+        geometry: {
+            attributes: {
+                position: { array: [0, 0, 0], needsUpdate: false },
+                color: { setXYZW(i, r, g, b, a) { trajectoryColors.push([i, r, g, b, a]); }, needsUpdate: false }
+            },
+            computeVertexNormals() {}
+        }
+    };
     const grid = {
         elevation: [0.3], bedrock: [0], initialSandDepth: 0.3, erodibleCount: 1,
         waterDepth: [0.2], velocityX: [0.3], velocityY: [0], sediment: [0.4]
     };
+    assert.equal(TerrainRenderer.DEFAULT_DISPLAY_MODE, 'Tree of life');
+
+    // Order: habitat -> Tree of life -> mesh -> flux -> sand depth -> habitat
     renderer.displayMode = 'habitat';
     renderer.cycleDisplayMode();
-    renderer.cycleDisplayMode();
+    assert.equal(renderer.displayMode, 'Tree of life');
     renderer.cycleDisplayMode();
     assert.equal(renderer.displayMode, 'mesh');
+
+    // mesh: wireframe and particles, no biology
     renderer.updateTerrainMesh(grid, {});
     assert.equal(material.wireframe, true);
     assert.equal(renderer.biologyMesh.visible, false);
+    assert.equal(renderer.trajectoryMesh.visible, false);
     assert.equal(renderer.particleMesh.visible, true);
 
+    // flux: brown bed and the trajectory overlay
+    renderer.cycleDisplayMode();
+    renderer.updateTerrainMesh(grid, {});
+    assert.equal(renderer.displayMode, 'flux');
+    assert.equal(material.wireframe, false);
+    assert.equal(material.color.r, 1);
+    assert.equal(material.specular.r, 17 / 255);
+    assert.equal(renderer.biologyMesh.visible, false);
+    assert.equal(renderer.trajectoryMesh.visible, true);
+    // The bed is square-root scaled: one vertex, so t = 1 and the brown gradient
+    // reaches its brightest end.
+    const [, r, g, b] = recorded[recorded.length - 1];
+    assert.ok(Math.abs(r - 0.68) < 1e-9, `expected r=0.68, got ${r}`);
+    assert.ok(Math.abs(g - 0.46) < 1e-9, `expected g=0.46, got ${g}`);
+    assert.ok(Math.abs(b - 0.27) < 1e-9, `expected b=0.27, got ${b}`);
+    assert.ok(r > g && g > b);
+    // The trajectory overlay recorded one slot; the composite is 0.2 * 0.3 = 0.06,
+    // so the single vertex sits at t = 1 and reaches full opacity.
+    assert.equal(renderer.trajectoryHistory.length, 1);
+    assert.equal(trajectoryColors.length, 1);
+    assert.equal(trajectoryColors[0][4], 1);
+
+    // With no sediment the gradient sits at its dim end.
+    grid.sediment = [0];
+    recorded.length = 0;
+    renderer.updateTerrainColors(grid);
+    const [, dimR, dimG, dimB] = recorded[0];
+    assert.ok(Math.abs(dimR - 0.13) < 1e-9, `expected r=0.13, got ${dimR}`);
+    assert.ok(Math.abs(dimG - 0.08) < 1e-9, `expected g=0.08, got ${dimG}`);
+    assert.ok(Math.abs(dimB - 0.05) < 1e-9, `expected b=0.05, got ${dimB}`);
+
+    // sand depth: unchanged
     renderer.cycleDisplayMode();
     renderer.updateTerrainColors(grid);
     assert.equal(renderer.displayMode, 'sand depth');
@@ -111,30 +162,27 @@ test('mesh view shows the wireframe and particles without biology', () => {
     assert.equal(material.color.r, 0.6);
     assert.equal(material.specular.r, 0);
 
+    // habitat: biology overlay visible, trajectory hidden
     renderer.cycleDisplayMode();
-    renderer.updateTerrainColors(grid);
-    assert.equal(renderer.displayMode, 'flux');
-    assert.equal(material.color.r, 1);
-    assert.equal(material.specular.r, 17 / 255);
-
-    renderer.cycleDisplayMode();
-    recorded.length = 0;
-    renderer.updateTerrainColors(grid);
-    assert.equal(renderer.displayMode, 'sediment');
-    assert.equal(material.color.r, 1);
-    assert.equal(material.specular.r, 17 / 255);
-    // Sediment flux is square-root scaled: with one vertex the normalised value
-    // is t = 1, so the magenta gradient reaches its brightest end.
-    const [, r, g, b] = recorded[0];
-    assert.ok(r > b && b > g, `expected r > b > g, got r=${r} b=${b} g=${g}`);
-
-    // With no water the flux is zero and the gradient sits at its dim end.
-    grid.waterDepth = [0];
-    grid.velocityX = [0];
-    recorded.length = 0;
-    renderer.updateTerrainColors(grid);
-    const [, dimR, dimG, dimB] = recorded[0];
-    assert.ok(dimB > dimR && dimR > dimG, `expected b > r > g, got b=${dimB} r=${dimR} g=${dimG}`);
+    assert.equal(renderer.displayMode, 'habitat');
+    const biology = {
+        count: 1, sand: [1], plants: [0.5], flow: [0], microbeV: [0],
+        neighbours: [[]], terrain: { elevation: [0.3] }
+    };
+    renderer.biologyMesh = {
+        visible: false,
+        geometry: {
+            attributes: {
+                position: { array: [0, 0, 0], needsUpdate: false },
+                normal: { getY: () => 1, getX: () => 0 },
+                color: { setXYZW(i, r, g, b, a) {}, needsUpdate: false }
+            },
+            computeVertexNormals() {}
+        }
+    };
+    renderer.updateTerrainMesh(grid, biology);
+    assert.equal(renderer.biologyMesh.visible, true);
+    assert.equal(renderer.trajectoryMesh.visible, false);
 });
 
 test('authentication status is hidden until a user signs in', () => {

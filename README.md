@@ -62,8 +62,8 @@ leave the browser**. Only the elevation field is shared.
 
 1. Open <https://laurentperrinet.github.io/2026-11_tree-of-life/>.
 2. Drag to orbit, scroll to zoom.
-3. Press **D** or click **View** to cycle through `habitat`, `Tree of life`,
-   `streams`, `mesh`, `sand depth`, `flux` and `sediment`.
+3. Press **D** or click **View** to cycle through `Tree of life`, `mesh`,
+   `flux`, `sand depth` and `habitat`.
 4. Click **❔** in the status bar: it explains, in plain words, each indicator
    and how your screen shares the sand with other visitors.
 
@@ -500,13 +500,11 @@ console.
 
 | Mode | What is shown |
 | --- | --- |
-| `habitat` (default) | Dark bed with the biology overlay: yellow-green vegetation and ochre-to-purple microbes |
-| `Tree of life` | Composite of the habitat, sand depth and flow views: dark-bed sand depth with the biology overlay in a vivid, flow-reactive style — green plants intensified near streams (high flow) and red-purple microbes at colony edges (gradient-based edge detection) |
-| `streams` | Dark bed with the biology overlay: luminous blue water proportional to depth and velocity, green plants along streams and red-magenta microbial colonies with edge detection |
+| `Tree of life` (default) | Composite of the habitat, sand depth and flow views: dark-bed sand depth with the biology overlay in a vivid, flow-reactive style — green plants intensified near streams (high flow) and red-purple microbes at colony edges (gradient-based edge detection) |
 | `mesh` | Wireframe of the triangular mesh with the parcels, without biology |
+| `flux` | Bed shows the sediment concentration $c_i$ in a brown gradient (square-root scaled, reading as the mud carried by the water); overlay shows the water flux $\Phi_i$ as a ~3 s trajectory trail — the present is bright and the past fades |
 | `sand depth` | Sand thickness in a reversed cmocean *deep* map: dark for bare rock, mid-palette for the initial layer $D_0$, lightest at $2D_0$ or more (`SAND_DEPTH_DISPLAY_MAX`); dimmed lighting |
-| `flux` | Water flux $\Phi_i$, square-root scaled by its current maximum |
-| `sediment` | Sediment flux in transit $c_i \, h_i \, \lVert\mathbf{u}_i\rVert$, square-root scaled by its current maximum |
+| `habitat` | Dark bed with the biology overlay: yellow-green vegetation and ochre-to-purple microbes |
 
 The fixed surround is black in every mode except `mesh`. Water parcels are drawn
 as flattened blue spheres. A bursting parcel turns white and fades.
@@ -618,7 +616,7 @@ and the panel shows the video's path, frame count and duration when it is ready
   frames are kept and the panel reports the error. Closing the page does not
   encode.
 - **What is captured.** The default view whatever the visitor does: the start-up
-  zenith camera and the `habitat` mode, rendered off screen at 1920 × 1080 px
+  zenith camera and the `Tree of life` mode, rendered off screen at 1920 × 1080 px
   (`TimelapseRecorder` options `width`, `height`), without the status bar or
   panels.
 - **Metadata.** Each PNG carries three `tEXt` chunks: `Creation Time` (ISO 8601,
@@ -767,6 +765,7 @@ quota of an origin.
 | 2026-11-18 | Precomputed Poisson-disk points replace the Vogel spiral, whose defects formed concentric rings; shared terrain and local saves restart |
 | 2026-11-19 | Poisson-disk points sampled over the whole square in Cartesian coordinates; the disk is only the erodible subset; shared terrain and local saves restart |
 | 2026-11-26 | Flow dynamics re-centred (friction 1.1, noise 1.4, inertia 1.5); evaporation no longer deposits its load — it is kept and reinjected |
+| 2026-11-28 | Merged the `sediment`, `flux` and `streams` views into a single `flux` view (sediment-concentration bed plus a ~3 s water-flux trajectory overlay); the biology overlay is kept only in `habitat` and `Tree of life`; `Tree of life` becomes the default mode |
 
 [↑ Contents](#contents)
 
@@ -886,7 +885,8 @@ erodible, and the border is the last `MESH_POINTS.count − borderStart` vertice
 | --- | --- |
 | Scene, top-down camera, lights | `constructor(canvas)`, `onWindowResize()` (keeps the disk in view on portrait screens) |
 | Terrain geometry and colours per display mode | `createTerrainMesh()`, `updateTerrainMesh()`, `updateTerrainColors()` |
-| Biology overlay (`habitat`, `Tree of life`, and `streams` modes) | `createBiologyMesh()`, `updateBiologyMesh()`, `volcanicColor()`, `treeOfLifeColor()`, `streamsColor()` |
+| Biology overlay (`habitat` and `Tree of life` modes) | `createBiologyMesh()`, `updateBiologyMesh()`, `volcanicColor()`, `treeOfLifeColor()` |
+| Trajectory overlay (`flux` mode) | `createTrajectoryMesh()`, `updateTrajectoryMesh()` |
 | Sand-depth colour map | `deepColor(t)`, `TerrainRenderer.DEEP`, `SAND_DEPTH_DISPLAY_MAX` |
 | Instanced parcels with a burst shader patch | `updateParticles(physics)` |
 | Mode order | `cycleDisplayMode()` |
@@ -1152,8 +1152,7 @@ jittered mesh, nominal step of 0.04 sim s, averages over 40 calls:
 | `new BiologyGrid()` | 50 ms | once |
 
 At this step, physics and biology take about **55 ms per frame**. Rendering adds the upload and
-`computeVertexNormals()` of the 87,276-vertex terrain, of the ~47,323-vertex biology
-overlay in `habitat`, `Tree of life`, and `streams` modes, and 1,500 `sample()` calls to place the parcels.
+`computeVertexNormals()` of the 87,276-vertex terrain, of the ~47,323-vertex biology overlay in `habitat` and `Tree of life` modes, of the same-sized trajectory overlay in `flux` mode, and 1,500 `sample()` calls to place the parcels.
 
 Where the time goes:
 
@@ -1204,7 +1203,7 @@ logs a message there.
 | "GitHub sign-in failed: invalid OAuth state" | The callback opened in another tab, or session storage was cleared; sign in again from the same tab |
 | "GitHub token exchange failed (503)" | The Worker lacks `GITHUB_CLIENT_ID` or the secret `GITHUB_CLIENT_SECRET` |
 | "✗ Reset failed" | 401: expired token, sign in again; 403: not `OWNER_GITHUB_ID`; 503: `OWNER_GITHUB_ID` not configured. Local state is left unchanged |
-| Low frame rate | See [Performance](#performance); `mesh`, `sand depth`, `flux` and `sediment` modes skip the biology overlay |
+| Low frame rate | See [Performance](#performance); `mesh`, `sand depth` and `flux` modes skip the biology overlay |
 | Simulation time (🕰️) grows more slowly than 0.5 s per second | The device renders fewer than 10 frames per second and hits the per-frame cap, or the tab was in the background |
 | `npm run lint`: "No ESLint configuration found" | No configuration is committed yet; add `eslint.config.js` first |
 | VS Code starts a Python interpreter | JavaScript-only project: disable the Python extensions for this workspace (`.vscode/` is not tracked) |
