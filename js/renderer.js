@@ -471,7 +471,7 @@ TerrainRenderer.DEEP = [[0.993, 0.994, 0.8], [0.866, 0.947, 0.73], [0.734, 0.902
 // the initial layer then sits mid-palette and accumulations remain distinguishable.
 TerrainRenderer.SAND_DEPTH_DISPLAY_MAX = 2;
 // Trajectory memory for the flux view: the water flux is recorded once every
-// interval and kept for a few seconds, so the trail behind the flow stays visible.
-TerrainRenderer.TRAJECTORY_HISTORY_SECONDS = 3;
-TerrainRenderer.TRAJECTORY_HISTORY_SLOTS = 30;
+// interval and kept for ~10 s, so the trail behind the flow stays visible.
+TerrainRenderer.TRAJECTORY_HISTORY_SECONDS = 10;
+TerrainRenderer.TRAJECTORY_HISTORY_SLOTS = 100;
 TerrainRenderer.TRAJECTORY_HISTORY_INTERVAL = 0.1;

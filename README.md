@@ -502,7 +502,7 @@ console.
 | --- | --- |
 | `Tree of life` (default) | Composite of the habitat, sand depth and flow views: dark-bed sand depth with the biology overlay in a vivid, flow-reactive style — green plants intensified near streams (high flow) and red-purple microbes at colony edges (gradient-based edge detection) |
 | `mesh` | Wireframe of the triangular mesh with the parcels, without biology |
-| `flux` | Bed shows the sediment concentration $c_i$ in a brown gradient (square-root scaled, reading as the mud carried by the water); overlay shows the water flux $\Phi_i$ as a ~3 s trajectory trail — the present is bright and the past fades |
+| `flux` | Bed shows the sediment concentration $c_i$ in a brown gradient (square-root scaled, reading as the mud carried by the water); overlay shows the water flux $\Phi_i$ as a ~10 s trajectory trail — the present is bright and the past fades |
 | `sand depth` | Sand thickness in a reversed cmocean *deep* map: dark for bare rock, mid-palette for the initial layer $D_0$, lightest at $2D_0$ or more (`SAND_DEPTH_DISPLAY_MAX`); dimmed lighting |
 | `habitat` | Dark bed with the biology overlay: yellow-green vegetation and ochre-to-purple microbes |
 
@@ -766,6 +766,7 @@ quota of an origin.
 | 2026-11-19 | Poisson-disk points sampled over the whole square in Cartesian coordinates; the disk is only the erodible subset; shared terrain and local saves restart |
 | 2026-11-26 | Flow dynamics re-centred (friction 1.1, noise 1.4, inertia 1.5); evaporation no longer deposits its load — it is kept and reinjected |
 | 2026-11-28 | Merged the `sediment`, `flux` and `streams` views into a single `flux` view (sediment-concentration bed plus a ~3 s water-flux trajectory overlay); the biology overlay is kept only in `habitat` and `Tree of life`; `Tree of life` becomes the default mode |
+| 2026-11-29 | Trajectory overlay in the `flux` view now keeps a ~10 s trail (was ~3 s) |
 
 [↑ Contents](#contents)
 
