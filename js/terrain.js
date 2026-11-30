@@ -149,12 +149,12 @@ class TerrainGrid {
         // Spacing of the points along the square sides (m); the Poisson points
         // have about the same mean spacing (one point per spacing^2).
         this.spacing = 0.2;
-        this.sinkRadius = 0.8;
+        this.sinkRadius = 1.5;
         // Radial slope of the funnel cone that drains the bed towards the channel.
         this.slope = 0.11;
         // Descent of the outlet channel axis towards the sink, kept separate so
         // that steepening the cone does not also deepen the channel.
-        this.channelSlope = 0.09;
+        this.channelSlope = 0.25;
         this.surroundSlope = 0.3;
         this.peripheralSlope = 0.06;
         this.peripheralWidth = 4;
@@ -335,7 +335,7 @@ class TerrainGrid {
             this.meshPoints.params.minDistance, this.meshPoints.params.seed,
             this.meshPoints.count, this.meshPoints.checksum,
             CHANNEL_SAND_FREE_PROFILE,
-            'slopes-v1', this.slope, this.channelSlope
+            'slopes-v1', this.slope, this.channelSlope, this.channelFlare, this.sinkRadius
         ]);
     }
 

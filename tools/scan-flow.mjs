@@ -22,7 +22,8 @@
  * The bedrock, the mesh, the sediment exchange and the sand relaxation are
  * left untouched. The scan reports the transit time, the sink throughput, the
  * mean parcel speed and the channelisation of the water (share of the water
- * volume in the top 10% of cells by depth), so that the "critical" regimes
+ * volume in the top 10% of cells by depth) and the total length of the streams
+ * (sum of edge lengths of the top 10% of cells by water flux), so that the "critical" regimes
  * (flowing but not stuck, not too fast or straight) can be located.
  *
  * Usage:
@@ -132,6 +133,37 @@ class ScanEngine extends PhysicsEngine {
         return top / total;
     }
 
+
+    /**
+     * Total length of the streams (u): the sum of the mesh edge lengths whose
+     * two endpoints are both "stream cells" — the top 10% of vertices carrying
+     * water flux (waterDepth * |velocity|, the same flux as the report's
+     * diagnostic fields). A meandering, channelising flow scores high; a
+     * straight or dispersed one scores low.
+     */
+    streamLength() {
+        const grid = this.grid;
+        const count = grid.vertices.length;
+        const flux = new Float64Array(count);
+        const carrying = [];
+        for (let i = 0; i < count; i++) {
+            const f = grid.waterDepth[i] * Math.hypot(grid.velocityX[i], grid.velocityY[i]);
+            if (f > 0) {
+                flux[i] = f;
+                carrying.push(i);
+            }
+        }
+        if (carrying.length === 0) return 0;
+        carrying.sort((a, b) => flux[b] - flux[a]);
+        const cutoff = Math.max(1, Math.floor(carrying.length * 0.1));
+        const stream = new Set(carrying.slice(0, cutoff));
+        let length = 0;
+        for (const edge of grid.edges) {
+            if (stream.has(edge.a) && stream.has(edge.b)) length += edge.length;
+        }
+        return length;
+    }
+
     transitStats() {
         const transit = this.transitTimes;
         if (transit.length === 0) return { count: 0, mean: null, std: null };
@@ -201,6 +233,7 @@ function runConfig(config) {
         stagnationShare,
         mostlyStuckFraction,
         channelisation: engine.channelisation(),
+        streamLength: engine.streamLength(),
         bedSedimentVolume: bedSedimentVolume(grid),
         meanTransitTime: engine.getMeanTransitTime()
     };
@@ -226,17 +259,23 @@ function buildGrid(frictions = [1.0, 1.1, 1.2], noises = [1.3, 1.4, 1.5], inerti
     return grid;
 }
 
+/** Reference stream length (u) at which the stream score saturates at 1. */
+const STREAM_LENGTH_REFERENCE = 400;
+
 /** Composite score: 1 = ideal "critical" regime (flowing, not stuck, not
- *  too fast, channelising and circulating), 0 = stuck or too fast. */
+ *  too fast, channelising, stream-forming and circulating), 0 = stuck or too fast. */
 function scoreOf(metrics) {
     const speed = metrics.meanSpeed ?? 0;
     const channel = metrics.channelisation ?? 0;
+    const stream = metrics.streamLength ?? 0;
     const uniqueFrac = metrics.uniqueExitFraction ?? 0;
     const mostlyStuck = metrics.mostlyStuckFraction ?? 0;
     const speedScore = Math.max(0, 1 - Math.abs(speed - 1.2) / 1.2);
     const channelScore = Math.min(1, channel / 0.30);
+    const streamScore = Math.min(1, stream / STREAM_LENGTH_REFERENCE);
     const circulationScore = Math.min(1, uniqueFrac / 0.90);
-    return Math.max(0, 0.4 * speedScore + 0.3 * channelScore + 0.3 * circulationScore - 0.5 * mostlyStuck);
+    return Math.max(0, 0.35 * speedScore + 0.25 * channelScore + 0.25 * streamScore
+        + 0.25 * circulationScore - 0.5 * mostlyStuck);
 }
 
 /** Print metrics as JSON on stdout (used by the parallel workers). */
@@ -332,20 +371,21 @@ function report(resultsFile, verifyFile = path.join(here, 'flow-verify-results.j
         '`viscosityRadius`, sim s^-1). ' +
         '`evaporation` toggles the bursting mechanism (a parcel that bursts is reinjected at the ' +
         'disk edge with its sediment load kept). ' +
-        '`score` = max(0, 0.4 * (1 - |meanSpeed - 1.2| / 1.2) + 0.3 * min(1, channelisation / 0.30) ' +
-        '+ 0.3 * min(1, uniqueExitFraction / 0.90) - 0.5 * mostlyStuckFraction).');
+        '`score` = max(0, 0.35 * (1 - |meanSpeed - 1.2| / 1.2) + 0.25 * min(1, channelisation / 0.30) ' +
+        '+ 0.25 * min(1, streamLength / 400) + 0.25 * min(1, uniqueExitFraction / 0.90) ' +
+        '- 0.5 * mostlyStuckFraction).');
     lines.push('');
     lines.push('## Critical regimes (speed 0.6–1.8 m/sim s, channelisation ≥ 30%)');
     lines.push('');
     if (critical.length === 0) {
         lines.push('_None. The regimes are either too slow or not channelising enough._');
     } else {
-        lines.push('| friction | noise | inertia | viscosity | speed | transit (sim s) | channel | slow | mostly stuck | exits/s | score |');
-        lines.push('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
+        lines.push('| friction | noise | inertia | viscosity | speed | transit (sim s) | channel | stream (u) | slow | mostly stuck | exits/s | score |');
+        lines.push('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
         for (const m of critical.sort((a, b) => b.score - a.score)) {
             lines.push(`| ${m.friction} | ${m.noise} | ${m.inertia} | ${m.viscosity ?? 0} | ${m.meanSpeed.toFixed(2)} | ` +
                 `${m.transitMean?.toFixed(1) ?? 'n/a'} ± ${m.transitStd?.toFixed(1) ?? 'n/a'} | ` +
-                `${(m.channelisation * 100).toFixed(1)}% | ${((m.stagnationShare ?? 0) * 100).toFixed(1)}% | ` +
+                `${(m.channelisation * 100).toFixed(1)}% | ${(m.streamLength ?? 0).toFixed(0)} | ${((m.stagnationShare ?? 0) * 100).toFixed(1)}% | ` +
                 `${((m.mostlyStuckFraction ?? 0) * 100).toFixed(1)}% | ` +
                 `${(m.throughput ?? 0).toFixed(1)} | ${m.score.toFixed(3)} |`);
         }
@@ -356,12 +396,12 @@ function report(resultsFile, verifyFile = path.join(here, 'flow-verify-results.j
     if (noStuck.length === 0) {
         lines.push('_None. Every configuration leaves at least 5% of parcels stuck._');
     } else {
-        lines.push('| friction | noise | inertia | viscosity | speed | transit (sim s) | channel | slow | mostly stuck | exits/s | score |');
-        lines.push('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
+        lines.push('| friction | noise | inertia | viscosity | speed | transit (sim s) | channel | stream (u) | slow | mostly stuck | exits/s | score |');
+        lines.push('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
         for (const m of noStuck) {
             lines.push(`| ${m.friction} | ${m.noise} | ${m.inertia} | ${m.viscosity ?? 0} | ${m.meanSpeed.toFixed(2)} | ` +
                 `${m.transitMean?.toFixed(1) ?? 'n/a'} ± ${m.transitStd?.toFixed(1) ?? 'n/a'} | ` +
-                `${(m.channelisation * 100).toFixed(1)}% | ${((m.stagnationShare ?? 0) * 100).toFixed(1)}% | ` +
+                `${(m.channelisation * 100).toFixed(1)}% | ${(m.streamLength ?? 0).toFixed(0)} | ${((m.stagnationShare ?? 0) * 100).toFixed(1)}% | ` +
                 `${((m.mostlyStuckFraction ?? 0) * 100).toFixed(1)}% | ` +
                 `${(m.throughput ?? 0).toFixed(1)} | ${m.score.toFixed(3)} |`);
         }
@@ -369,23 +409,23 @@ function report(resultsFile, verifyFile = path.join(here, 'flow-verify-results.j
     lines.push('');
     lines.push('## Top 10 by score');
     lines.push('');
-    lines.push('| rank | friction | noise | inertia | viscosity | speed | transit (sim s) | channel | slow | mostly stuck | exits/s | score |');
-    lines.push('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
+    lines.push('| rank | friction | noise | inertia | viscosity | speed | transit (sim s) | channel | stream (u) | slow | mostly stuck | exits/s | score |');
+    lines.push('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
     for (const [i, m] of best.entries()) {
         lines.push(`| ${i + 1} | ${m.friction} | ${m.noise} | ${m.inertia} | ${m.viscosity ?? 0} | ${m.meanSpeed.toFixed(2)} | ` +
             `${m.transitMean?.toFixed(1) ?? 'n/a'} ± ${m.transitStd?.toFixed(1) ?? 'n/a'} | ` +
-            `${(m.channelisation * 100).toFixed(1)}% | ${((m.stagnationShare ?? 0) * 100).toFixed(1)}% | ` +
+            `${(m.channelisation * 100).toFixed(1)}% | ${(m.streamLength ?? 0).toFixed(0)} | ${((m.stagnationShare ?? 0) * 100).toFixed(1)}% | ` +
             `${((m.mostlyStuckFraction ?? 0) * 100).toFixed(1)}% | ` +
             `${(m.throughput ?? 0).toFixed(1)} | ${m.score.toFixed(3)} |`);
     }
     lines.push('');
     lines.push('## All configurations');
     lines.push('');
-    lines.push('| friction | noise | inertia | viscosity | speed | transit (sim s) | channel | slow | mostly stuck | exits/s | score |');
-    lines.push('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
+    lines.push('| friction | noise | inertia | viscosity | speed | transit (sim s) | channel | stream (u) | slow | mostly stuck | exits/s | score |');
+    lines.push('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
     for (const m of [...results].sort((a, b) => b.score - a.score)) {
         lines.push(`| ${m.friction} | ${m.noise} | ${m.inertia} | ${m.viscosity ?? 0} | ${m.meanSpeed.toFixed(2)} | ` +
-            `${m.transitMean?.toFixed(1) ?? 'n/a'} | ${(m.channelisation * 100).toFixed(1)}% | ` +
+            `${m.transitMean?.toFixed(1) ?? 'n/a'} | ${(m.channelisation * 100).toFixed(1)}% | ${(m.streamLength ?? 0).toFixed(0)} | ` +
             `${((m.stagnationShare ?? 0) * 100).toFixed(1)}% | ${((m.mostlyStuckFraction ?? 0) * 100).toFixed(1)}% | ` +
             `${(m.throughput ?? 0).toFixed(1)} | ${m.score.toFixed(3)} |`);
     }
@@ -395,12 +435,12 @@ function report(resultsFile, verifyFile = path.join(here, 'flow-verify-results.j
         const verified = JSON.parse(fs.readFileSync(verifyFile, 'utf8'));
         lines.push('## Verification at full scale (1500 parcels, 400 sim s)');
         lines.push('');
-        lines.push('| friction | noise | inertia | viscosity | speed | transit (sim s) | channel | slow | mostly stuck | unique exits (frac) | total exits | exits/s | score |');
-        lines.push('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
+        lines.push('| friction | noise | inertia | viscosity | speed | transit (sim s) | channel | stream (u) | slow | mostly stuck | unique exits (frac) | total exits | exits/s | score |');
+        lines.push('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
         for (const m of verified) {
             lines.push(`| ${m.friction} | ${m.noise} | ${m.inertia} | ${m.viscosity ?? 0} | ${m.meanSpeed.toFixed(2)} | ` +
                 `${m.transitMean?.toFixed(1) ?? 'n/a'} ± ${m.transitStd?.toFixed(1) ?? 'n/a'} | ` +
-                `${(m.channelisation * 100).toFixed(1)}% | ${((m.stagnationShare ?? 0) * 100).toFixed(1)}% | ` +
+                `${(m.channelisation * 100).toFixed(1)}% | ${(m.streamLength ?? 0).toFixed(0)} | ${((m.stagnationShare ?? 0) * 100).toFixed(1)}% | ` +
                 `${((m.mostlyStuckFraction ?? 0) * 100).toFixed(1)}% | ` +
                 `${m.uniqueSinkExits} (${((m.uniqueExitFraction ?? 0) * 100).toFixed(0)}%) | ${m.totalSinkExits} | ${(m.throughput ?? 0).toFixed(1)} | ${m.score.toFixed(3)} |`);
         }
@@ -415,6 +455,7 @@ function report(resultsFile, verifyFile = path.join(here, 'flow-verify-results.j
         lines.push(`- speed: ${d.meanSpeed.toFixed(2)} m/sim s (friction=${d.friction}, noise=${d.noise}, inertia=${d.inertia})`);
         lines.push(`- transit: ${d.transitMean?.toFixed(1) ?? 'n/a'} ± ${d.transitStd?.toFixed(1) ?? 'n/a'} sim s (${d.transitCount} exits)`);
         lines.push(`- channelisation: ${(d.channelisation * 100).toFixed(1)}%`);
+        lines.push(`- stream length: ${(d.streamLength ?? 0).toFixed(0)} u`);
         lines.push(`- unique sink exits: ${d.uniqueSinkExits} (${((d.uniqueSinkExits / (d.particles ?? 1500)) * 100).toFixed(0)}% of parcels), total sink exits: ${d.totalSinkExits} (${(d.throughput ?? 0).toFixed(1)} exits/s)`);
         lines.push(`- stuck (cumulative mean < 0.1): ${((d.stuckFraction ?? 0) * 100).toFixed(1)}%`);
         lines.push(`- slow-time share: ${((d.stagnationShare ?? 0) * 100).toFixed(1)}%`);
@@ -426,6 +467,7 @@ function report(resultsFile, verifyFile = path.join(here, 'flow-verify-results.j
     lines.push('- "Stuck" regimes: low speed, high transit time, low channelisation.');
     lines.push('- "Too fast / straight" regimes: high speed, low transit time, low channelisation.');
     lines.push('- "Critical" regimes: intermediate speed with strong channelisation.');
+    lines.push('- `stream (u)` is the total length of the streams (sum of edge lengths of the top 10% of cells by water flux): a meandering, channelising flow scores high, a straight or dispersed one scores low.');
     lines.push('- `slow` is the mean share of a parcel’s substeps spent below `stuckThreshold` ' +
         'm/sim s (default 0.15); `mostly stuck` is the share of parcels that spent more than half ' +
         'of their substeps slow; `stuck` is the share of parcels whose cumulative mean speed over ' +

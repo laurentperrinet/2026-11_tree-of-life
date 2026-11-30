@@ -435,13 +435,19 @@ class PhysicsEngine {
             if (index >= grid.erodibleCount) return;
             const weight = Math.max(0, sample.weights[i]);
             const previousHeight = grid.elevation[index];
+            // The channel is a drain: sand is never deposited there (the bed
+            // stays at bedrock), so the water carries its load out instead of
+            // filling the channel. The blend zone at the channel edge deposits
+            // proportionally.
+            const sandFactor = grid.sandDepthFactor(grid.vertices[index].x, grid.vertices[index].z);
             // Only sand already on the bed can be entrained: limiting the net
             // exchange instead would let entrainment cancel this substep's settling
             // on bare bedrock, and no trail would form.
             const available = (previousHeight - grid.bedrock[index]) * grid.vertexArea[index];
             const entrained = Math.min(available, weight * entrainment * this.erosionFactor(index));
+            const settlingAmount = weight * settling * sandFactor;
             const height = Math.max(grid.bedrock[index],
-                previousHeight + (weight * settling - entrained) / grid.vertexArea[index]);
+                previousHeight + (settlingAmount - entrained) / grid.vertexArea[index]);
             grid.elevation[index] = height;
             actualExchange += (previousHeight - height) * grid.vertexArea[index];
         });
@@ -453,7 +459,10 @@ class PhysicsEngine {
         if (z >= grid.halfSize) {
             const fraction = (grid.halfSize - particle.z) / (z - particle.z);
             const exitX = particle.x + fraction * (x - particle.x);
-            if (Math.abs(exitX) < grid.sinkRadius) {
+            // The exit is the full channel opening at z = L: the channel flares
+            // from sinkRadius at z = 0 to sinkRadius + channelFlare * L at z = L.
+            const exitHalfWidth = grid.sinkRadius + grid.channelFlare * grid.halfSize;
+            if (Math.abs(exitX) < exitHalfWidth) {
                 this.recordSinkExit(particle);
                 this.reinject(particle);
                 return;

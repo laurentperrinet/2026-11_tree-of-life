@@ -159,7 +159,7 @@ $$\beta(x, z) = \begin{cases} c(r) & z \le 0,\\ -S_c z\,\bigl(1 - \sigma(t)\bigr
 
 with the smoothstep $\sigma(t) = t^2(3 - 2t)$, $r_s$ the sink half-width and $f$ the
 channel flare. The bedrock thus rises from $0$ at the centre to $2.99$ u at the
-disk edge and falls to $-2.70$ u at the sink. Keeping $S_c$ separate from $S$
+disk edge and falls to $-7.50$ u at the sink. Keeping $S_c$ separate from $S$
 lets the funnel be steepened, to speed up the drainage, without deepening the
 channel. The initial sand layer is uniform
 except in the channel:
@@ -170,9 +170,9 @@ $$\eta_i(0) = \beta_i + D_0\,\phi_i,\qquad
 \sigma\!\bigl((\lvert x\rvert / w(z) - 1)/0.25\bigr) & \text{otherwise,}\end{cases}$$
 
 where $D_0$ is the initial sand depth and $\phi_i \in [0, 1]$ the sand factor. The
-channel bed ($\phi = 0$) starts as bare bedrock. Afterwards it behaves like the
-rest of the bed: water deposits and re-erodes sand there, avalanches from the
-banks reach it. Only the
+channel bed ($\phi = 0$) starts as bare bedrock, and it stays bare: sand is never
+deposited there (settling is scaled by $\phi_i$), so the water carries its load out
+of the basin instead of filling the channel. Only the
 47,323 vertices inside the disk ($\lVert \mathbf{p}_i \rVert < R$) are erodible. The
 surround (the other interior points and the border) is never eroded and receives no
 sediment, and avalanches do not relax the edges that touch it.
@@ -209,7 +209,8 @@ where $k$ is a linear friction rate, $v_\max$ a speed cap, $\alpha$ the inertia 
 (gravity multiplier) and $\sigma$ the Langevin perturbation strength, with
 $\mathbf{N}(0,1)$ a standard normal vector drawn from the seeded RNG. The square walls
 $\lvert x\rvert = L$ and $\lvert z\rvert = L$ reflect parcels, except for the sink:
-the segment $\lvert x\rvert < r_s$ of the wall $z = L$.
+the segment $\lvert x\rvert < w(L)$ of the wall $z = L$, where $w(z) = r_s + f z$ is the
+channel half-width (so $w(L) = r_s + f L = 5.1$ u at $z = L$).
 
 **Pressure.** Overlapping parcels ($d < 2a$, unit normal $\mathbf{n}$ from the
 other parcel $o$ to $p$) exchange equal and opposite impulses
@@ -236,8 +237,7 @@ S = q_p\bigl(1 - e^{-\lambda\delta}\bigr),\qquad
 where $U$ is the entrainment and $S$ the settling. On a sand bed the net exchange
 $U - S = (C_p - q_p)(1 - e^{-\lambda\delta})$ relaxes the load towards capacity.
 On bare bedrock nothing can be entrained, but the load keeps settling, so a loaded
-parcel leaves a trail of sand behind it (for instance along the initially bare
-outlet channel). A slowing parcel ($\lVert\mathbf{v}_p\rVert < \lVert\mathbf{v}_p^-\rVert$)
+parcel leaves a trail of sand behind it. A slowing parcel ($\lVert\mathbf{v}_p\rVert < \lVert\mathbf{v}_p^-\rVert$)
 drops at least the fraction of its load it lost in speed: if
 $U - S > -q_p(1 - \lVert\mathbf{v}_p\rVert / \lVert\mathbf{v}_p^-\rVert)$, then $U = 0$
 and $S = q_p(1 - \lVert\mathbf{v}_p\rVert / \lVert\mathbf{v}_p^-\rVert)$. Since
@@ -245,11 +245,13 @@ $S \le q_p$, a parcel never deposits more than it carries. Both terms are shared
 among the erodible vertices $j$ of the triangle, entrainment being limited to the
 sand $s_j = \eta_j - \beta_j$ already on the bed:
 
-$$\eta_j \leftarrow \eta_j + \frac{w_{p,j}\,S - \min\bigl(s_j A_j,\ w_{p,j}\,U\,e_j\bigr)}{A_j},\qquad
+$$\eta_j \leftarrow \eta_j + \frac{w_{p,j}\,S\,\phi_j - \min\bigl(s_j A_j,\ w_{p,j}\,U\,e_j\bigr)}{A_j},\qquad
 e_j = \sigma\!\bigl(\operatorname{clip}((R - r_j)/W_e,\ 0,\ 1)\bigr),$$
 
-where $A_j$ is the lumped vertex area (one third of each adjacent triangle) and
-$e_j$ fades entrainment (not settling) to zero over the outer band of width $W_e$.
+where $A_j$ is the lumped vertex area (one third of each adjacent triangle),
+$\phi_j$ the sand factor of vertex $j$ (zero on the channel bed, so settling
+never deposits sand there), and $e_j$ fades entrainment (not settling) to zero
+over the outer band of width $W_e$.
 Limiting the entrainment, rather than the net exchange, is what lets the trail
 form: otherwise entrainment would cancel the settling of the same substep on bare
 bedrock. The load is then
@@ -272,8 +274,9 @@ granular relaxation, not a model of wet sand.
 
 #### Recycling: sink and evaporation
 
-- **Sink.** A parcel crossing the sink is counted and reinjected, at rest and
-  **with its load**, three mesh spacings inside the disk edge
+- **Sink.** A parcel crossing the sink (the full channel opening at $z = L$,
+  $\lvert x\rvert < w(L)$ with $w(L) = r_s + f L$) is counted and reinjected, at rest
+  and **with its load**, three mesh spacings inside the disk edge
   ($r = R_\text{edge}(\theta) - 3\Delta s$) at a uniformly random angle $\theta$.
 - **Evaporation ("bursting").** In each substep a parcel bursts with probability
   $1 - e^{-\delta/T_b}$, so each parcel has a mean lifetime $T_b$ between bursts.
@@ -363,16 +366,16 @@ Values are the defaults in the code. The terrain parameters are duplicated in
 | $N$ | `erodibleCount` (`MESH_POINTS.params.erodibleCount`) | 47,323 | Erodible points inside the disk, first in the vertex order |
 | $N_b$ | `MESH_POINTS.count` − `borderStart` | 1,200 | Border points, last in the vertex order |
 | $S$ | `slope` (`MESH_SLOPE`) | 0.11 | Radial slope of the funnel cone |
-| $S_c$ | `channelSlope` (`MESH_CHANNEL_SLOPE`) | 0.09 | Descent of the outlet channel axis |
+| $S_c$ | `channelSlope` (`MESH_CHANNEL_SLOPE`) | 0.25 | Descent of the outlet channel axis |
 | $S_\text{out}$ | `surroundSlope` | 0.3 | Slope of the surround beyond $R$ |
 | $S_p$ | `peripheralSlope` | 0.06 | Extra slope over the outer band |
 | $W_p$ | `peripheralWidth` | 4 u | Width of the outer drainage band |
-| $r_s$ | `sinkRadius` | 0.8 u | Sink and channel half-width at $z = 0$ |
+| $r_s$ | `sinkRadius` | 1.5 u | Sink and channel half-width at $z = 0$; exit half-width at $z = L$ is $r_s + f L = 5.1$ u |
 | $f$ | `channelFlare` | 0.12 | Channel widening per unit of $z$ |
 | $D_0$ | `initialSandDepth` | 0.3 u | Initial sand thickness |
 | $\beta_i$ | `bedrock` | from $c$ and $\beta$ above | Non-erodible floor |
 | $\eta_i$ | `elevation` | $\beta_i + D_0\phi_i$ | Bed elevation (the shared field) |
-| $\phi_i$ | `sandDepthFactor()` | 0–1 | Initial sand factor; 0 on the channel bed |
+| $\phi_i$ | `sandDepthFactor()` | 0–1 | Sand factor; 0 on the channel bed (sand is never deposited there) |
 | $A_i$ | `vertexArea` | ≈ 0.042 u² (0.016–0.080) | Lumped vertex area |
 | — | `binSize` | 1 u | Spatial hash cell for point location |
 
@@ -684,7 +687,7 @@ before relying on a ceiling.
 
 **Mesh versioning.** Terrain saves and Worker state carry a mesh signature:
 `square-poisson-v1`, $L$, $\Delta s$, $d_\text{min}$, the seed, the vertex count, a
-checksum of `js/mesh-points.js`, `channel-sand-free-v1`, `slopes-v1`, $S$ and $S_c$.
+checksum of `js/mesh-points.js`, `channel-sand-free-v1`, `slopes-v1`, $S$, $S_c$, $f$ and $r_s$.
 States and saves from the earlier meshes (`disk-square-polar-v2`,
 `disk-square-vogel-v1`, `disk-square-poisson-v1`) are not migrated, because their
 vertices do not correspond to the square Poisson points: any mismatch resets the
@@ -767,6 +770,7 @@ quota of an origin.
 | 2026-11-26 | Flow dynamics re-centred (friction 1.1, noise 1.4, inertia 1.5); evaporation no longer deposits its load — it is kept and reinjected |
 | 2026-11-28 | Merged the `sediment`, `flux` and `streams` views into a single `flux` view (sediment-concentration bed plus a ~3 s water-flux trajectory overlay); the biology overlay is kept only in `habitat` and `Tree of life`; `Tree of life` becomes the default mode |
 | 2026-11-29 | Trajectory overlay in the `flux` view now keeps a ~10 s trail (was ~3 s) |
+| 2026-11-30 | Outlet channel reworked: sink half-width 1.5 u (was 0.8), channel slope 0.25 (was 0.09); sand is never deposited on the channel bed (settling is scaled by the sand factor), so water carries its load out; the sink exit is the full channel opening (half-width w(L) = r_s + f L = 5.1 u); flow scan gains a stream-length metric |
 
 [↑ Contents](#contents)
 

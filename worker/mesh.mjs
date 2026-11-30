@@ -8,11 +8,11 @@ export const MESH_HALF_SIZE = 30;
 // Spacing of the points along the square sides (m); the Poisson points have
 // about the same mean spacing.
 export const MESH_SPACING = 0.2;
-export const MESH_SINK_RADIUS = 0.8;
+export const MESH_SINK_RADIUS = 1.5;
 // Radial slope of the funnel cone that drains the bed towards the channel.
 export const MESH_SLOPE = 0.11;
 // Descent of the outlet channel axis towards the sink, independent of the cone.
-export const MESH_CHANNEL_SLOPE = 0.09;
+export const MESH_CHANNEL_SLOPE = 0.25;
 export const MESH_SURROUND_SLOPE = 0.3;
 export const MESH_PERIPHERAL_SLOPE = 0.06;
 export const MESH_PERIPHERAL_WIDTH = 4;
@@ -26,7 +26,7 @@ export const MESH_SIGNATURE = JSON.stringify([
     MESH_POINTS.params.minDistance, MESH_POINTS.params.seed,
     MESH_POINTS.count, MESH_POINTS.checksum,
     CHANNEL_SAND_FREE_PROFILE,
-    'slopes-v1', MESH_SLOPE, MESH_CHANNEL_SLOPE
+    'slopes-v1', MESH_SLOPE, MESH_CHANNEL_SLOPE, MESH_CHANNEL_FLARE, MESH_SINK_RADIUS
 ]);
 
 export function channelSandFactor(x, z) {

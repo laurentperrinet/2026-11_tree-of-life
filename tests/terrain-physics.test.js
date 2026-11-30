@@ -439,9 +439,9 @@ test('sink at the bottom of the square recycles sediment; other edges reflect', 
     assert.equal(physics.getSandThroughput(), 0);
     assert.equal(physics.getParticleThroughput(), 0);
 
-    const blocked = { x: 5, z: grid.halfSize - 0.01, vx: 0, vz: 1, sediment: 0 };
+    const blocked = { x: 6.5, z: grid.halfSize - 0.01, vx: 0, vz: 1, sediment: 0 };
     physics.moveParticle(blocked, 0.04);
-    assert.ok(blocked.z < grid.halfSize && blocked.vz < 0 && blocked.x < 6);
+    assert.ok(blocked.z < grid.halfSize && blocked.vz < 0 && blocked.x < 7);
     assert.equal(physics.getParticleThroughput(), 0);
     physics.maxSpeed = 100;
     const crossing = { x: -2, z: grid.halfSize - 0.1, vx: 50, vz: 5, sediment: 1 };
@@ -542,21 +542,23 @@ test('a parcel at capacity leaves a sand trail on bare bedrock', () => {
     assert.ok(Math.abs(totalSediment(grid, physics) + particle.sediment - before) < 1e-12);
 });
 
-test('water deposits sand on the initially bare output-channel bed', () => {
+test('the outlet-channel bed is a drain: water carries its load out', () => {
     const grid = new TerrainGrid();
     const physics = new PhysicsEngine(grid);
     const index = grid.vertices.findIndex((point, i) =>
         i < grid.erodibleCount && point.z > 0 && grid.sandDepthFactorAt(i) === 0);
     const { x, z } = grid.vertices[index];
     assert.equal(grid.elevation[index], grid.bedrock[index]);
-    // A still parcel has no transport capacity, so it settles its load.
+    // A still parcel has no transport capacity, so it would settle its load —
+    // but the channel is a drain, so no sand is deposited there and the load
+    // is carried out instead.
     physics.noiseSigma = 0;
     physics.g = 0;
     physics.friction = 0;
     const settling = { x, z, vx: 0, vz: 0, sediment: 0.1 };
     physics.moveParticle(settling, 0.04);
-    assert.ok(grid.elevation[index] > grid.bedrock[index]);
-    assert.ok(settling.sediment < 0.1);
+    assert.ok(grid.elevation[index] <= grid.bedrock[index] + 1e-12);
+    assert.ok(settling.sediment >= 0.099);
     const saved = grid.toJSON();
     assert.equal(grid.fromJSON(saved), true);
 });
