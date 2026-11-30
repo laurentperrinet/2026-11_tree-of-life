@@ -54,7 +54,7 @@ class PhysicsEngine {
         // pulled towards the mean velocity of its neighbours within
         // viscosityRadius, so the flow organises into coherent streams instead
         // of dispersing like a gas. Zero disables it.
-        this.viscosity = options.viscosity ?? 0;
+        this.viscosity = options.viscosity ?? 1;
         // Neighbourhood radius (u) for the viscosity relaxation.
         this.viscosityRadius = options.viscosityRadius ?? 0.4;
         this.timeScale = 1;

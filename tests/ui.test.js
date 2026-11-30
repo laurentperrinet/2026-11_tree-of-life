@@ -44,11 +44,24 @@ test('default camera centers the disk at the zenith and controls preserve its ta
     assert.deepEqual(camera.target, [0, 0, 0]);
     assert.deepEqual([camera.up.x, camera.up.y, camera.up.z], [0, 0, -1]);
 
-    controls.onMouseWheel({ deltaY: -1, target: renderer.canvas, preventDefault() {} });
+    controls.onMouseWheel({ deltaY: 10, target: renderer.canvas, preventDefault() {} });
     assert.ok(Math.abs(camera.position.x) < 1e-10 && Math.abs(camera.position.z) < 1e-10);
-    assert.equal(camera.position.y, 64.5);
+    assert.ok(Math.abs(camera.position.y - 65 * Math.exp(0.1)) < 1e-6);
     assert.deepEqual(camera.target, [0, 0, 0]);
     assert.ok(camera.up.z < -0.999);
+
+    // A pinch (ctrl+wheel) zooms too, and the target stays put.
+    controls.onMouseWheel({ deltaY: -10, ctrlKey: true, target: renderer.canvas, preventDefault() {} });
+    assert.ok(camera.position.y < 65 * Math.exp(0.1));
+    assert.deepEqual(camera.target, [0, 0, 0]);
+
+    // A plain trackpad scroll pans the target along the ground plane.
+    controls.onMouseWheel({ deltaX: 2, deltaY: 2, target: renderer.canvas, preventDefault() {} });
+    assert.ok(Math.hypot(camera.position.x, camera.position.z) > 0 || Math.hypot(camera.target[0], camera.target[2]) > 0);
+    assert.ok(Math.hypot(camera.target[0], camera.target[2]) > 0);
+    // Reset the target so later assertions see the origin again.
+    controls.cameraTarget = { x: 0, y: 0, z: 0 };
+    controls.updateCameraPosition();
 
     controls.cameraRotation.x -= 0.2;
     controls.cameraRotation.y += 0.5;
@@ -501,6 +514,7 @@ test('scrolling status help does not zoom the terrain', () => {
     };
     controls.cameraRotation = { x: 0, y: 0 };
     controls.cameraDistance = 65;
+    controls.cameraTarget = { x: 0, y: 0, z: 0 };
     let prevented = false;
     controls.onMouseWheel({
         deltaY: 1, target: { closest: () => true }, preventDefault() { prevented = true; }
@@ -516,12 +530,27 @@ test('scrolling status help does not zoom the terrain', () => {
     assert.equal(prevented, false);
     assert.equal(controls.cameraDistance, 65);
 
-    // On the canvas, the wheel zooms and is prevented.
+    // On the canvas, a mouse wheel zooms and is prevented.
     controls.onMouseWheel({
-        deltaY: 1, target: controls.renderer.canvas, preventDefault() { prevented = true; }
+        deltaY: 10, target: controls.renderer.canvas, preventDefault() { prevented = true; }
     });
     assert.equal(prevented, true);
-    assert.equal(controls.cameraDistance, 65.5);
+    assert.ok(Math.abs(controls.cameraDistance - 65 * Math.exp(0.1)) < 1e-6);
+
+    // On the canvas, a trackpad scroll pans and is prevented.
+    controls.cameraTarget = { x: 0, y: 0, z: 0 };
+    const before = controls.cameraTarget.x;
+    controls.onMouseWheel({
+        deltaX: 3, deltaY: 0, target: controls.renderer.canvas, preventDefault() {}
+    });
+    assert.notEqual(controls.cameraTarget.x, before);
+
+    // A pinch (ctrl+wheel) zooms.
+    const distBefore = controls.cameraDistance;
+    controls.onMouseWheel({
+        deltaY: -10, ctrlKey: true, target: controls.renderer.canvas, preventDefault() {}
+    });
+    assert.ok(controls.cameraDistance < distBefore);
 });
 
 test('display mode notice stays visible for two seconds after the latest change', () => {

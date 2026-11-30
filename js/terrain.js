@@ -146,9 +146,10 @@ class TerrainGrid {
     constructor() {
         this.radius = 25;
         this.halfSize = 30;
-        // Spacing of the points along the square sides (m); the Poisson points
-        // have about the same mean spacing (one point per spacing^2).
-        this.spacing = 0.2;
+        // Spacing of the points along the square sides (m); the surround points
+        // have about the same mean spacing (one point per spacing^2), while the
+        // disk points are denser (see `minDistanceDisk`).
+        this.spacing = 0.5;
         this.sinkRadius = 1.5;
         // Radial slope of the funnel cone that drains the bed towards the channel.
         this.slope = 0.11;
@@ -166,7 +167,8 @@ class TerrainGrid {
         this.meshPoints = globalThis.MESH_POINTS;
         const params = this.meshPoints?.params;
         if (!params || params.radius !== this.radius || params.halfSize !== this.halfSize ||
-            params.borderSpacing !== this.spacing) {
+            params.borderSpacing !== this.spacing ||
+            params.minDistanceDisk !== 0.2 || params.minDistanceSurround !== 0.5) {
             throw new Error('js/mesh-points.js is missing or was generated for other dimensions');
         }
         this.erodibleCount = params.erodibleCount;
@@ -332,7 +334,8 @@ class TerrainGrid {
     meshSignature() {
         return JSON.stringify([
             'square-poisson-v1', this.radius, this.halfSize, this.spacing,
-            this.meshPoints.params.minDistance, this.meshPoints.params.seed,
+            this.meshPoints.params.minDistanceDisk, this.meshPoints.params.minDistanceSurround,
+            this.meshPoints.params.seed,
             this.meshPoints.count, this.meshPoints.checksum,
             CHANNEL_SAND_FREE_PROFILE,
             'slopes-v1', this.slope, this.channelSlope, this.channelFlare, this.sinkRadius

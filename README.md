@@ -61,7 +61,7 @@ leave the browser**. Only the elevation field is shared.
 ### For visitors
 
 1. Open <https://laurentperrinet.github.io/2026-11_tree-of-life/>.
-2. Drag to orbit, scroll to zoom.
+2. Drag to orbit, pinch (or scroll with a mouse) to zoom, and move three fingers on the trackpad to pan.
 3. Press **D** or click **View** to cycle through `Tree of life`, `mesh`,
    `flux`, `sand depth` and `habitat`.
 4. Click **❔** in the status bar: it explains, in plain words, each indicator
@@ -486,7 +486,8 @@ The page opens looking straight down at the disk.
 | Input | Action | Who |
 | --- | --- | --- |
 | Drag | Orbit the camera around the centre | Everyone |
-| Scroll | Zoom (camera distance 10–100 u) | Everyone |
+| Pinch (trackpad) or mouse wheel | Zoom (camera distance 10–100 u) | Everyone |
+| Trackpad scroll (two/three-finger movement) | Pan the camera target along the ground plane | Everyone |
 | **D** or **View** | Cycle the display mode | Everyone |
 | **F** or a click on the bottom bar (outside its buttons) | Toggle full screen; **Esc** leaves it | Everyone |
 | **↑** / **↓** | Multiply or divide $\tau$ by 1.5 (0.1–5) | Signed-in, `?admin` |
@@ -495,7 +496,7 @@ The page opens looking straight down at the disk.
 | **?** | Toggle the control panel | Signed-in, `?admin` |
 | **📷 Start timelapse** | Save one PNG of the default view per second on this computer ([Timelapse](#timelapse)) | `?admin`, page served by `tools/timelapse_server.py` |
 
-Touch gestures and double-click are not handled. For debugging, `window.app`
+Pinch and trackpad-scroll gestures are handled; touch devices and double-click are not. For debugging, `window.app`
 exposes the running `Application`, for example `app.physics.timeScale = 3` in the
 console.
 
@@ -927,7 +928,7 @@ erodible, and the border is the last `MESH_POINTS.count − borderStart` vertice
   `updateAdminPanel()` shows the panel with `?admin`, and the controls once signed
   in. `confirmReset()` needs a second **R** within 3 s.
 - `InputControls.onKeyDown()`: **D** and **F** (full screen, also a click on the bottom bar via `UIManager.setupEventListeners()`) for everyone; the other keys need sign-in
-  and `?admin`. Mouse drag orbits, the wheel zooms, the camera looks at the origin.
+  and `?admin`. Mouse drag orbits, the pinch/wheel zooms, trackpad scroll pans, the camera looks at a ground-plane target (the origin by default).
 - `LocalStorageManager(key, maxAgeHours)`: JSON wrapper with a format version and
   an age limit (terrain 24 h, biology none). `SimulationTimeTracker`: one key per
   tab, `getTotal()` sums them. `SessionStorageManager`: the GitHub token.

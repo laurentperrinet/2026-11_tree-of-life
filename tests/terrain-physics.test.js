@@ -321,18 +321,30 @@ test('mesh points keep their minimum distance inside the disk margin', () => {
     assert.match(checksum, /^[0-9a-f]{8}$/);
     // Quantisation to whole micrometres may shift each coordinate by 0.5 µm.
     const tolerance = 2 / params.unitsPerMetre;
+    // The generator grows the minimum distance smoothly from minDistanceDisk
+    // at gradeStart to minDistanceSurround at the disk edge, so a point's
+    // required spacing is the graded value at its own radius.
+    const gradedDistance = (x, z) => {
+        const r = Math.hypot(x, z);
+        if (r >= params.radius) return params.minDistanceSurround;
+        const t = Math.min(1, Math.max(0, (r - params.gradeStart) / (params.radius - params.gradeStart)));
+        const blend = t * t * (3 - 2 * t);
+        return params.minDistanceDisk + (params.minDistanceSurround - params.minDistanceDisk) * blend;
+    };
     const cells = new Map();
-    const cellSize = params.minDistance;
+    const cellSize = params.minDistanceDisk / Math.SQRT2;
+    // 4 cells covers the largest spacing any pair may require (0.5 m).
     for (let i = 0; i < count; i++) {
         const { x, z } = grid.vertices[i];
         assert.ok(Math.max(Math.abs(x), Math.abs(z)) <= params.halfSize + tolerance);
         if (i < params.erodibleCount) assert.ok(Math.hypot(x, z) < params.radius + tolerance);
         const cx = Math.floor(x / cellSize), cz = Math.floor(z / cellSize);
-        for (let dz = -1; dz <= 1; dz++) {
-            for (let dx = -1; dx <= 1; dx++) {
+        for (let dz = -4; dz <= 4; dz++) {
+            for (let dx = -4; dx <= 4; dx++) {
                 for (const j of cells.get(`${cx + dx},${cz + dz}`) ?? []) {
                     const other = grid.vertices[j];
-                    assert.ok(Math.hypot(x - other.x, z - other.z) >= params.minDistance - tolerance);
+                    const required = Math.max(gradedDistance(x, z), gradedDistance(other.x, other.z));
+                    assert.ok(Math.hypot(x - other.x, z - other.z) >= required - tolerance);
                 }
             }
         }
@@ -429,7 +441,7 @@ test('sink at the bottom of the square recycles sediment; other edges reflect', 
         x: 0.1, z: grid.halfSize - 0.01, vx: 0, vz: 1, sediment: 1, travelTime: 5
     };
     physics.moveParticle(particle, 0.04);
-    assert.ok(Math.hypot(particle.x, particle.z) > grid.radius - 1);
+    assert.ok(Math.hypot(particle.x, particle.z) >= grid.radius - 3 * grid.spacing - 1e-9);
     assert.ok(particle.sediment > 0.9);
     assert.equal(particle.travelTime, 0);
     assert.ok(Math.abs(physics.getMeanTransitTime() - 5.04) < 1e-12);
@@ -446,13 +458,13 @@ test('sink at the bottom of the square recycles sediment; other edges reflect', 
     physics.maxSpeed = 100;
     const crossing = { x: -2, z: grid.halfSize - 0.1, vx: 50, vz: 5, sediment: 1 };
     physics.moveParticle(crossing, 0.04);
-    assert.ok(Math.hypot(crossing.x, crossing.z) > grid.radius - 1);
+    assert.ok(Math.hypot(crossing.x, crossing.z) >= grid.radius - 3 * grid.spacing - 1e-9);
     assert.ok(crossing.sediment > 0);
 
     const cargo = particle.sediment;
     physics.reinject(particle, 0.5);
     assert.equal(particle.sediment, cargo);
-    assert.ok(Math.hypot(particle.x, particle.z) > grid.radius - 1);
+    assert.ok(Math.hypot(particle.x, particle.z) >= grid.radius - 3 * grid.spacing - 1e-9);
 });
 
 test('collisions exchange momentum and push overlapping water parcels apart', () => {
@@ -502,7 +514,7 @@ test('evaporation reinjects with the sediment load and survives a save', () => {
     assert.equal(grid.fromJSON(invalid), false);
     physics.updateParticle(physics.particles[0], physics.burstDuration / 2);
     assert.equal(physics.particles[0].burstProgress, undefined);
-    assert.ok(Math.hypot(physics.particles[0].x, physics.particles[0].z) > grid.radius - 1);
+    assert.ok(Math.hypot(physics.particles[0].x, physics.particles[0].z) >= grid.radius - 3 * grid.spacing - 1e-9);
     // The parcel keeps its sediment load: nothing is deposited on the bed.
     assert.equal(physics.particles[0].sediment, 0.25);
     assert.ok(face.every(i => grid.elevation[i] === grid.bedrock[i]));

@@ -11,6 +11,10 @@ class InputControls {
         const { x, y, z } = this.camera.position;
         this.cameraRotation = { x: Math.atan2(y, Math.hypot(x, z)), y: Math.atan2(x, z) };
         this.cameraDistance = Math.hypot(x, y, z);
+        // Where the camera looks at. Panning moves this target along the ground plane.
+        this.cameraTarget = { x: 0, y: 0, z: 0 };
+        // Distance at the start of a Safari GestureEvent pinch (scale is relative to it).
+        this.gestureStartDistance = null;
         
         // Setup listeners
         this.setupKeyboardListener();
@@ -147,6 +151,13 @@ class InputControls {
         document.addEventListener('mousemove', this.onMouseMoveListener);
         document.addEventListener('mouseup', this.onMouseUpListener);
         document.addEventListener('wheel', this.onMouseWheelListener, { passive: false });
+        // Safari encodes pinch-to-zoom as GestureEvents instead of ctrl+wheel.
+        this.onGestureStartListener = (e) => this.onGestureStart(e);
+        this.onGestureChangeListener = (e) => this.onGestureChange(e);
+        this.onGestureEndListener = () => this.onGestureEnd();
+        document.addEventListener('gesturestart', this.onGestureStartListener);
+        document.addEventListener('gesturechange', this.onGestureChangeListener);
+        document.addEventListener('gestureend', this.onGestureEndListener);
     }
 
     /**
@@ -158,6 +169,9 @@ class InputControls {
         document.removeEventListener('mousemove', this.onMouseMoveListener);
         document.removeEventListener('mouseup', this.onMouseUpListener);
         document.removeEventListener('wheel', this.onMouseWheelListener);
+        document.removeEventListener('gesturestart', this.onGestureStartListener);
+        document.removeEventListener('gesturechange', this.onGestureChangeListener);
+        document.removeEventListener('gestureend', this.onGestureEndListener);
     }
     
     /**
@@ -201,7 +215,12 @@ class InputControls {
     }
     
     /**
-     * Handle mouse wheel (zoom)
+     * Handle the wheel: pinch zooms, trackpad scroll pans, a mouse wheel zooms.
+     *
+     * Chromium/Firefox encode trackpad pinch as a wheel event with ctrlKey set;
+     * Safari fires GestureEvents instead (see below). Plain trackpad scrolling
+     * (two- or three-finger movement) is pixel-mode, small-delta and
+     * non-ctrl, which is what tells it apart from a mouse wheel.
      */
     onMouseWheel(event) {
         // Let the help dialog scroll natively, and only zoom for the canvas:
@@ -209,29 +228,112 @@ class InputControls {
         if (event.target?.closest?.('#status-help-dialog')) return;
         if (event.target !== this.renderer.canvas) return;
         event.preventDefault();
-        
-        const zoomSpeed = 0.5;
-        const direction = event.deltaY > 0 ? 1 : -1;
-        
-        this.cameraDistance = Math.max(10, Math.min(100, this.cameraDistance + direction * zoomSpeed));
+
+        if (event.ctrlKey || event.metaKey) {
+            this.zoomBy(event.deltaY);
+            return;
+        }
+        const deltaMode = event.deltaMode ?? 0;
+        const looksLikeMouseWheel = deltaMode === 1 || deltaMode === 2 || Math.abs(event.deltaY) > 4;
+        if (looksLikeMouseWheel) {
+            this.zoomBy(event.deltaY);
+            return;
+        }
+        this.panBy(event.deltaX || 0, event.deltaY || 0);
+    }
+
+    /**
+     * Safari pinch gesture (scale is relative to the start of the gesture).
+     */
+    onGestureStart(event) {
+        if (event.cancelable !== false) event.preventDefault();
+        this.gestureStartDistance = this.cameraDistance;
+    }
+
+    onGestureChange(event) {
+        if (event.cancelable !== false) event.preventDefault();
+        if (this.gestureStartDistance == null) return;
+        this.cameraDistance = Math.max(10, Math.min(100,
+            this.gestureStartDistance / (event.scale || 1)));
         this.updateCameraPosition();
     }
-    
+
+    onGestureEnd() {
+        this.gestureStartDistance = null;
+    }
+
     /**
-     * Update camera position based on rotation and distance
+     * Zoom by a wheel delta. Negative deltaY (wheel up, pinch out) zooms in.
+     */
+    zoomBy(deltaY) {
+        const distance = this.cameraDistance * Math.exp((deltaY || 0) * 0.01);
+        this.cameraDistance = Math.max(10, Math.min(100, distance));
+        this.updateCameraPosition();
+    }
+
+    /**
+     * Translate the camera target along the ground plane, following the fingers.
+     */
+    panBy(deltaX, deltaY) {
+        const distance = this.cameraDistance;
+        const fov = this.camera.fov ?? 55;
+        const viewportHeight = (typeof window !== 'undefined' && window.innerHeight) || 800;
+        const unitsPerPixel = 2 * distance * Math.tan(fov * Math.PI / 360) / viewportHeight;
+
+        // Screen-right and screen-up as ground-plane directions: cross the
+        // camera forward with its up vector, then project onto the ground.
+        const t = this.cameraTarget;
+        const cam = this.camera;
+        let fx = t.x - cam.position.x, fy = t.y - cam.position.y, fz = t.z - cam.position.z;
+        const fLen = Math.hypot(fx, fy, fz) || 1;
+        fx /= fLen; fy /= fLen; fz /= fLen;
+        const upX = cam.up.x ?? 0, upY = cam.up.y ?? 1, upZ = cam.up.z ?? 0;
+        const rightX = fy * upZ - fz * upY, rightZ = fx * upY - fy * upX;
+        const rLen = Math.hypot(rightX, rightZ);
+        let rightXN = 1, rightZN = 0, upGN = { x: 0, z: -1 };
+        if (rLen > 1e-6) {
+            rightXN = rightX / rLen; rightZN = rightZ / rLen;
+        }
+        const upGroundLen = Math.hypot(upX, upZ);
+        if (upGroundLen > 1e-6) {
+            upGN = { x: upX / upGroundLen, z: upZ / upGroundLen };
+        } else {
+            // Camera looking straight down with a near-vertical up vector:
+            // fall back to the forward direction projected onto the ground.
+            const fLen2 = Math.hypot(fx, fz);
+            if (fLen2 > 1e-6) upGN = { x: fx / fLen2, z: fz / fLen2 };
+        }
+
+        t.x += (-rightXN * deltaX + upGN.x * deltaY) * unitsPerPixel;
+        t.z += (-rightZN * deltaX + upGN.z * deltaY) * unitsPerPixel;
+
+        // Keep the target near the disk.
+        const radius = Math.hypot(t.x, t.z);
+        const maxRadius = 80;
+        if (radius > maxRadius) {
+            t.x *= maxRadius / radius;
+            t.z *= maxRadius / radius;
+        }
+
+        this.updateCameraPosition();
+    }
+
+    /**
+     * Update camera position based on rotation, distance and target
      */
     updateCameraPosition() {
         const distance = this.cameraDistance;
         const phi = this.cameraRotation.x;
         const theta = this.cameraRotation.y;
-        
-        this.camera.position.x = distance * Math.sin(theta) * Math.cos(phi);
-        this.camera.position.y = distance * Math.sin(phi);
-        this.camera.position.z = distance * Math.cos(theta) * Math.cos(phi);
+        const t = this.cameraTarget;
+
+        this.camera.position.x = t.x + distance * Math.sin(theta) * Math.cos(phi);
+        this.camera.position.y = t.y + distance * Math.sin(phi);
+        this.camera.position.z = t.z + distance * Math.cos(theta) * Math.cos(phi);
         this.camera.up.set(-Math.sin(theta) * Math.sin(phi), Math.cos(phi),
             -Math.cos(theta) * Math.sin(phi));
 
-        this.camera.lookAt(0, 0, 0);
+        this.camera.lookAt(t.x, t.y, t.z);
     }
     
     /**

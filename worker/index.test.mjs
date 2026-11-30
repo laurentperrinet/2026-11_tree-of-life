@@ -80,7 +80,7 @@ test('browser and Worker initialize the same higher-resolution terrain', () => {
     }
     const grid = vm.runInContext('new TerrainGrid()', context);
     const mesh = createInitialMesh();
-    ok(grid.triangles.length > 64_100);
+    ok(grid.triangles.length === 55_734);
     equal(grid.vertices.length, mesh.elevation.length);
     equal(grid.erodibleCount, mesh.erodibleCount);
     equal(grid.meshSignature(), MESH_SIGNATURE);

@@ -9,12 +9,22 @@
  * coordinates only: no circle, ring or radial line enters the construction.
  * Its four sides carry evenly spaced points (BORDER_SPACING, corners included),
  * which seed Bridson's algorithm; the interior is then filled with points at
- * least MIN_DISTANCE apart, drawn around active points by rejection in the
- * x-z square. The sample is close to maximal: a blue-noise point set with no
- * preferred direction and no long-range order. The erodible disk is not meshed
- * separately: its vertices are simply the points closer than RADIUS to the
- * centre. Coordinates are stored as integer micrometres, so that every
- * JavaScript engine decodes the same doubles.
+ * least MIN_DISTANCE_DISK apart inside the erodible disk and MIN_DISTANCE_SURROUND
+ * apart outside it, drawn around active points by rejection in the x-z square.
+ * The sample is close to maximal: a blue-noise point set with no preferred
+ * direction and no long-range order. The erodible disk is not meshed separately:
+ * its vertices are simply the points closer than RADIUS to the centre. Coordinates
+ * are stored as integer micrometres, so that every JavaScript engine decodes the
+ * same doubles.
+ *
+ * Two densities, one point set: the disk is dense (about one point per 0.04 m²)
+ * because it is the only erodible region, while the surround is sparse (about one
+ * point per 0.25 m²) because it is never eroded and only carries the fixed bedrock.
+ * The distance grows smoothly from MIN_DISTANCE_DISK to MIN_DISTANCE_SURROUND
+ * between GRADE_START and the disk edge, so the two meshes merge without a
+ * density jump that would leave slivers in the transition zone. A point in one
+ * region must keep at least the larger of the two distances from every point
+ * in the other region, so the two meshes never interleave.
  *
  * Vertex order: disk points (erodible), other interior points, then the border
  * (the points of each side in sequence, then the four corners). The browser
@@ -31,18 +41,50 @@ const HALF_SIZE = 30;
 // Radius of the erodible disk (m); must equal `radius` / MESH_RADIUS. It only
 // sorts the points: disk points come first and are the erodible vertices.
 const RADIUS = 25;
-// Spacing of the points along the square sides (m). With MIN_DISTANCE, every
-// side segment is a Gabriel edge (no point within 0.1 m of its midpoint), hence
-// an edge of the Delaunay triangulation, so the mesh covers the square exactly.
-const BORDER_SPACING = 0.2;
-// Minimum distance between two points (m); about one point per 0.04 m².
-const MIN_DISTANCE = 0.16;
+// Spacing of the points along the square sides (m). With MIN_DISTANCE_SURROUND,
+// every side segment is a Gabriel edge (no point within 0.25 m of its midpoint),
+// hence an edge of the Delaunay triangulation, so the mesh covers the square exactly.
+const BORDER_SPACING = 0.5;
+// Minimum distance between two points inside the erodible disk (m); about one
+// point per 0.04 m². The disk is dense only near the centre: the distance
+// grows smoothly from MIN_DISTANCE_DISK to MIN_DISTANCE_SURROUND between
+// GRADE_START and the disk edge, so the two densities merge without a jump
+// that would leave slivers in the transition zone.
+const MIN_DISTANCE_DISK = 0.2;
+// Minimum distance between two points outside the erodible disk (m); about one
+// point per 0.25 m². The surround is never eroded, so it carries no sediment
+// and needs no fine resolution.
+const MIN_DISTANCE_SURROUND = 0.5;
+// Radius (m) at which the graded transition between the disk and surround
+// distances starts: at GRADE_START the distance is MIN_DISTANCE_DISK and at
+// RADIUS it is already MIN_DISTANCE_SURROUND.
+const GRADE_START = 20;
 // Candidates tried around an active point before it is retired.
 const CANDIDATES = 30;
 // Seed of the random sequence.
 const SEED = 2026;
 // Stored coordinates are integers in units of 1 / UNITS_PER_METRE m (1 µm).
 const UNITS_PER_METRE = 1_000_000;
+
+/**
+ * Minimum distance for a point at (x, z): dense inside the erodible disk,
+ * sparse outside it, with a smooth transition at the disk edge.
+ *
+ * Args:
+ *   x: horizontal coordinate (m).
+ *   z: depth coordinate (m).
+ *
+ * Returns:
+ *   The minimum distance (m) between two points, growing smoothly from
+ *   MIN_DISTANCE_DISK at GRADE_START to MIN_DISTANCE_SURROUND at RADIUS.
+ */
+function minDistanceAt(x, z) {
+    const r = Math.hypot(x, z);
+    if (r >= RADIUS) return MIN_DISTANCE_SURROUND;
+    const t = Math.min(1, Math.max(0, (r - GRADE_START) / (RADIUS - GRADE_START)));
+    const blend = t * t * (3 - 2 * t);
+    return MIN_DISTANCE_DISK + (MIN_DISTANCE_SURROUND - MIN_DISTANCE_DISK) * blend;
+}
 
 /**
  * Integer avalanche hash (lowbias32) used as a counter-based random source.
@@ -103,27 +145,31 @@ function borderPoints(halfSize, spacing) {
  * Args:
  *   halfSize: half-side of the square (m).
  *   seeds: `{ xs, zs }`, fixed points (m), also used as the first active points.
- *   minDistance: minimum distance between two points (m).
  *   candidates: candidates tried around an active point before retiring it.
  *   seed: integer seed of the random sequence.
  *
  * Returns:
  *   `{ xs, zs }`, the new points (m), in generation order.
  */
-function poissonDisk(halfSize, seeds, minDistance, candidates, seed) {
+function poissonDisk(halfSize, seeds, candidates, seed) {
     let state = hashUint32(seed);
     const random = () => {
         state = hashUint32((state + 0x9e3779b9) | 0);
         return state / 4294967296;
     };
-    // A cell of side minDistance / sqrt(2) holds at most one point.
-    const cell = minDistance / Math.SQRT2;
+    // A cell of side MIN_DISTANCE_DISK / sqrt(2) holds at most one point, but a
+    // cell may hold several points in the sparse surround, so the grid maps a
+    // cell to the list of its points instead of a single index.
+    const cell = MIN_DISTANCE_DISK / Math.SQRT2;
     const size = Math.ceil(2 * halfSize / cell) + 1;
-    const grid = new Int32Array(size * size).fill(-1);
+    const grid = new Map();
     const xs = [], zs = [];
     const cellOf = value => Math.min(size - 1, Math.floor((value + halfSize) / cell));
     const add = (x, z) => {
-        grid[cellOf(z) * size + cellOf(x)] = xs.length;
+        const key = `${cellOf(z)},${cellOf(x)}`;
+        const bucket = grid.get(key);
+        if (bucket) bucket.push(xs.length);
+        else grid.set(key, [xs.length]);
         xs.push(x);
         zs.push(z);
         return xs.length - 1;
@@ -131,10 +177,17 @@ function poissonDisk(halfSize, seeds, minDistance, candidates, seed) {
     const fits = (x, z) => {
         if (Math.abs(x) >= halfSize || Math.abs(z) >= halfSize) return false;
         const cx = cellOf(x), cz = cellOf(z);
-        for (let j = Math.max(0, cz - 2); j <= Math.min(size - 1, cz + 2); j++) {
-            for (let i = Math.max(0, cx - 2); i <= Math.min(size - 1, cx + 2); i++) {
-                const q = grid[j * size + i];
-                if (q >= 0 && (xs[q] - x) ** 2 + (zs[q] - z) ** 2 < minDistance * minDistance) return false;
+        const d = minDistanceAt(x, z);
+        // 6 cells is enough to cover the largest distance any neighbour can be
+        // required from (0.5 m), even for the sparsest region.
+        for (let j = Math.max(0, cz - 6); j <= Math.min(size - 1, cz + 6); j++) {
+            for (let i = Math.max(0, cx - 6); i <= Math.min(size - 1, cx + 6); i++) {
+                const bucket = grid.get(`${j},${i}`);
+                if (!bucket) continue;
+                for (const q of bucket) {
+                    const required = Math.max(d, minDistanceAt(xs[q], zs[q]));
+                    if ((xs[q] - x) ** 2 + (zs[q] - z) ** 2 < required * required) return false;
+                }
             }
         }
         return true;
@@ -143,16 +196,18 @@ function poissonDisk(halfSize, seeds, minDistance, candidates, seed) {
     while (active.length > 0) {
         const slot = Math.floor(random() * active.length);
         const p = active[slot];
+        // Draw candidates around the active point in the annulus [d_p, 2 d_p].
+        const d = minDistanceAt(xs[p], zs[p]);
         let placed = false;
         for (let attempt = 0; attempt < candidates; attempt++) {
-            // Uniform in the annulus [d, 2d] by rejection from the x-z square.
+            // Uniform in the annulus [d_p, 2 d_p] by rejection from the x-z square.
             let u, v;
             do {
                 u = 2 * random() - 1;
                 v = 2 * random() - 1;
             } while (u * u + v * v > 1 || u * u + v * v < 0.25);
-            const x = xs[p] + 2 * minDistance * u;
-            const z = zs[p] + 2 * minDistance * v;
+            const x = xs[p] + 2 * d * u;
+            const z = zs[p] + 2 * d * v;
             if (fits(x, z)) {
                 active.push(add(x, z));
                 placed = true;
@@ -185,7 +240,9 @@ function writeModule(path, params, points) {
     const source = `// Generated on ${date} by \`node tools/generate-mesh-points.mjs\`; do not edit.
 // Poisson-disk sample of the square [-${params.halfSize}, ${params.halfSize}]² m in Cartesian coordinates
 // (${points.length} points): sides sampled every ${params.borderSpacing} m, minimum distance
-// ${params.minDistance} m, ${params.candidates} candidates, seed ${params.seed}. Order: ${params.erodibleCount} points
+// ${params.minDistanceDisk} m inside the ${params.radius} m disk (growing smoothly from
+// ${params.gradeStart} m to the edge) and ${params.minDistanceSurround} m outside it,
+// ${params.candidates} candidates, seed ${params.seed}. Order: ${params.erodibleCount} points
 // inside the ${params.radius} m disk (erodible), other interior points, then the border from index
 // ${params.borderStart} (sides, then corners). Coordinates are little-endian Int32 pairs (x, z) in
 // micrometres, base64-encoded. A plain script (no export), so that it runs as a browser
@@ -197,8 +254,9 @@ function writeModule(path, params, points) {
     // decoding. A corrupted or hand-edited file must fail loudly here, with a
     // clear error, rather than propagate silently as wrong coordinates.
     function validateInputs() {
-        const required = ['halfSize', 'radius', 'borderSpacing', 'minDistance', 'candidates',
-            'seed', 'unitsPerMetre', 'erodibleCount', 'borderStart'];
+        const required = ['halfSize', 'radius', 'borderSpacing', 'minDistanceDisk',
+            'minDistanceSurround', 'gradeStart', 'candidates', 'seed', 'unitsPerMetre',
+            'erodibleCount', 'borderStart'];
         for (const key of required) {
             if (typeof params[key] !== 'number' || !Number.isFinite(params[key])) {
                 throw new Error('Mesh points: param "' + key + '" is missing or not a finite number');
@@ -275,7 +333,7 @@ function writeModule(path, params, points) {
 }
 
 const border = borderPoints(HALF_SIZE, BORDER_SPACING);
-const interior = poissonDisk(HALF_SIZE, border, MIN_DISTANCE, CANDIDATES, SEED);
+const interior = poissonDisk(HALF_SIZE, border, CANDIDATES, SEED);
 // Quantise before sorting, so that the disk test uses the coordinates that the
 // browser and the Worker will decode.
 const quantise = value => Math.round(value * UNITS_PER_METRE);
@@ -289,7 +347,9 @@ const surround = inner.filter(point => !inDisk(point));
 const edge = border.xs.map((x, i) => [quantise(x), quantise(border.zs[i])]);
 const params = {
     halfSize: HALF_SIZE, radius: RADIUS, borderSpacing: BORDER_SPACING,
-    minDistance: MIN_DISTANCE, candidates: CANDIDATES, seed: SEED,
+    minDistanceDisk: MIN_DISTANCE_DISK, minDistanceSurround: MIN_DISTANCE_SURROUND,
+    gradeStart: GRADE_START,
+    candidates: CANDIDATES, seed: SEED,
     unitsPerMetre: UNITS_PER_METRE,
     erodibleCount: disk.length, borderStart: disk.length + surround.length
 };

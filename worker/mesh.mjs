@@ -5,9 +5,9 @@ const MESH_POINTS = globalThis.MESH_POINTS;
 
 export const MESH_RADIUS = 25;
 export const MESH_HALF_SIZE = 30;
-// Spacing of the points along the square sides (m); the Poisson points have
-// about the same mean spacing.
-export const MESH_SPACING = 0.2;
+// Spacing of the points along the square sides (m); the surround points have
+// about the same mean spacing, while the disk points are denser.
+export const MESH_SPACING = 0.5;
 export const MESH_SINK_RADIUS = 1.5;
 // Radial slope of the funnel cone that drains the bed towards the channel.
 export const MESH_SLOPE = 0.11;
@@ -23,7 +23,8 @@ export const CHANNEL_SAND_FREE_PROFILE = 'channel-sand-free-v1';
 export const MAX_REQUESTS_PER_SYNC = 2;
 export const MESH_SIGNATURE = JSON.stringify([
     'square-poisson-v1', MESH_RADIUS, MESH_HALF_SIZE, MESH_SPACING,
-    MESH_POINTS.params.minDistance, MESH_POINTS.params.seed,
+    MESH_POINTS.params.minDistanceDisk, MESH_POINTS.params.minDistanceSurround,
+    MESH_POINTS.params.seed,
     MESH_POINTS.count, MESH_POINTS.checksum,
     CHANNEL_SAND_FREE_PROFILE,
     'slopes-v1', MESH_SLOPE, MESH_CHANNEL_SLOPE, MESH_CHANNEL_FLARE, MESH_SINK_RADIUS
@@ -55,7 +56,8 @@ export function channelSandFactor(x, z) {
 export function createInitialMesh() {
     const { params } = MESH_POINTS;
     if (params.radius !== MESH_RADIUS || params.halfSize !== MESH_HALF_SIZE ||
-        params.borderSpacing !== MESH_SPACING) {
+        params.borderSpacing !== MESH_SPACING ||
+        params.minDistanceDisk !== 0.2 || params.minDistanceSurround !== 0.5) {
         throw new Error('js/mesh-points.js was generated for other dimensions');
     }
     const vertices = [];
